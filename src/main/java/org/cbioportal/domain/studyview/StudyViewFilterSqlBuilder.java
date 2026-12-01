@@ -21,13 +21,36 @@ public final class StudyViewFilterSqlBuilder {
 
   public static String applyUsingPatientId(
       String patientUniqueIdColumn, StudyViewFilterContext ctx, Map<String, Object> params) {
+    List<String> studyIds = ctx.effectiveStudyIds();
+    String studyScope = "";
+    if (!studyIds.isEmpty()) {
+      params.put("svf_patientStudyIds", studyIds);
+      studyScope = "cancer_study_identifier IN (:svf_patientStudyIds) AND ";
+    }
     return patientUniqueIdColumn
-        + " IN (SELECT patient_unique_id FROM sample_derived WHERE sample_unique_id IN ("
+        + " IN (SELECT patient_unique_id FROM sample_derived WHERE "
+        + studyScope
+        + "sample_unique_id IN ("
         + buildSampleUniqueIdsSubquery(ctx, params)
         + "))";
   }
 
   public static String buildSampleUniqueIdsSubquery(
+      StudyViewFilterContext ctx, Map<String, Object> params) {
+    MaterializedCohort materialized = ctx.materializedCohort();
+    if (materialized != null) {
+      if (materialized.empty()) {
+        return "SELECT sample_unique_id FROM sample_derived WHERE 1 = 0";
+      }
+      params.put("svf_cohortKey", materialized.cohortKey());
+      return "SELECT sample_unique_id FROM "
+          + materialized.tableName()
+          + " WHERE cohort_key = :svf_cohortKey";
+    }
+    return buildInlineSampleUniqueIdsSubquery(ctx, params);
+  }
+
+  public static String buildInlineSampleUniqueIdsSubquery(
       StudyViewFilterContext ctx, Map<String, Object> params) {
     List<String> intersectBlocks = new ArrayList<>();
     List<String> studyIds = ctx.effectiveStudyIds();

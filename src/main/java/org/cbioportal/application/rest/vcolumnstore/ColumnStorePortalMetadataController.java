@@ -9,10 +9,17 @@ import org.cbioportal.application.rest.mapper.CopyNumberSegMapper;
 import org.cbioportal.application.rest.response.CopyNumberSegDTO;
 import org.cbioportal.domain.cohort.SampleIdentifier;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
+import org.cbioportal.domain.studyview.StudyViewFilter;
+import org.cbioportal.domain.studyview.StudyViewFilterContext;
+import org.cbioportal.domain.studyview.StudyViewFilterFactory;
+import org.cbioportal.domain.studyview.StudyViewFilterSqlBuilder;
+import org.cbioportal.domain.studyview.StudyViewService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -27,6 +34,7 @@ public class ColumnStorePortalMetadataController {
 
   private final JdbcClient jdbcClient;
   private final CnaRepository cnaRepository;
+  private final StudyViewService studyViewService;
   private final String portalVersion;
   private final String gitBranch;
   private final String gitCommitId;
@@ -42,6 +50,39 @@ public class ColumnStorePortalMetadataController {
   public ColumnStorePortalMetadataController(
       JdbcClient jdbcClient,
       CnaRepository cnaRepository,
+      String portalVersion,
+      String gitBranch,
+      String gitCommitId,
+      String gitCommitIdAbbrev,
+      String gitCommitIdDescribe,
+      String gitCommitIdDescribeShort,
+      String gitCommitMessageFull,
+      String gitCommitMessageShort,
+      String gitCommitUserEmail,
+      String gitCommitUserName,
+      boolean gitDirty) {
+    this(
+        jdbcClient,
+        cnaRepository,
+        null,
+        portalVersion,
+        gitBranch,
+        gitCommitId,
+        gitCommitIdAbbrev,
+        gitCommitIdDescribe,
+        gitCommitIdDescribeShort,
+        gitCommitMessageFull,
+        gitCommitMessageShort,
+        gitCommitUserEmail,
+        gitCommitUserName,
+        gitDirty);
+  }
+
+  @Autowired
+  public ColumnStorePortalMetadataController(
+      JdbcClient jdbcClient,
+      CnaRepository cnaRepository,
+      StudyViewService studyViewService,
       @Value("${project.version:7.2.5-dirty}") String portalVersion,
       @Value("${git.branch:HEAD}") String gitBranch,
       @Value("${git.commit.id:ecd89f26bdda801a682b15af0de7890065788007}") String gitCommitId,
@@ -55,6 +96,7 @@ public class ColumnStorePortalMetadataController {
       @Value("${git.dirty:false}") boolean gitDirty) {
     this.jdbcClient = jdbcClient;
     this.cnaRepository = cnaRepository;
+    this.studyViewService = studyViewService;
     this.portalVersion = portalVersion;
     this.gitBranch = gitBranch;
     this.gitCommitId = gitCommitId;
@@ -354,6 +396,7 @@ public class ColumnStorePortalMetadataController {
     return ResponseEntity.ok(result);
   }
 
+  @PreAuthorize("hasPermission(#request, 'ClinicalDataBinCountFilter', 'READ')")
   @PostMapping(
       value = "/clinical-data-bin-counts/fetch",
       consumes = MediaType.APPLICATION_JSON_VALUE,
@@ -364,13 +407,34 @@ public class ColumnStorePortalMetadataController {
       @RequestParam(required = false) String dataBinMethod) {
     if (request == null
         || request.studyViewFilter() == null
-        || request.studyViewFilter().studyIds() == null
-        || request.studyViewFilter().studyIds().isEmpty()
         || request.attributes() == null
         || request.attributes().isEmpty()) {
       return ResponseEntity.ok(Collections.emptyList());
     }
-    List<String> studyIds = request.studyViewFilter().studyIds();
+
+    StudyViewFilter effectiveFilter = request.studyViewFilter();
+    if (request.attributes().size() == 1) {
+      String singleAttrId = request.attributes().getFirst().attributeId();
+      if (singleAttrId != null) {
+        StudyViewFilter withoutSelf = effectiveFilter.withoutClinicalDataFilter(singleAttrId);
+        if (withoutSelf != null) {
+          effectiveFilter = withoutSelf;
+        }
+      }
+    }
+
+    StudyViewFilterContext filterContext =
+        studyViewService != null
+            ? studyViewService.buildStudyViewFilterContext(effectiveFilter)
+            : StudyViewFilterFactory.make(effectiveFilter, List.of());
+
+    List<String> studyIds = filterContext.effectiveStudyIds();
+    if (studyIds.isEmpty()) {
+      return ResponseEntity.ok(Collections.emptyList());
+    }
+
+    boolean applyCohortFilter = !effectiveFilter.isUnfilteredStudyQuery();
+
     List<Map<String, Object>> results = new java.util.ArrayList<>();
     for (var attrFilter : request.attributes()) {
       String attrId = attrFilter.attributeId();
@@ -391,33 +455,38 @@ public class ColumnStorePortalMetadataController {
                 .sorted()
                 .toList();
         if (!cutpoints.isEmpty()) {
-          results.addAll(buildCutpointBins(studyIds, attrId, cutpoints, true, true));
+          results.addAll(
+              buildCutpointBins(
+                  studyIds, filterContext, applyCohortFilter, attrId, cutpoints, true, true));
         }
         continue;
       }
 
+      Map<String, Object> statsParams = new LinkedHashMap<>();
+      statsParams.put("studyIds", studyIds);
+      statsParams.put("attrId", attrId);
+      String cohortClause = buildBinCohortClause(filterContext, applyCohortFilter, statsParams);
+
       String statsSql =
-          """
-          SELECT
-              min(v) AS min_val,
-              max(v) AS max_val,
-              quantileExact(0.25)(v) AS q1,
-              quantileExact(0.50)(v) AS q2,
-              quantileExact(0.75)(v) AS q3,
-              count() AS cnt
-          FROM (
-              SELECT toFloat64OrNull(attribute_value) AS v
-              FROM clinical_data_derived
-              WHERE cancer_study_identifier IN (:studyIds)
-                AND attribute_name = :attrId
-                AND toFloat64OrNull(attribute_value) IS NOT NULL
-          )
-          """;
+          "SELECT"
+              + " min(v) AS min_val,"
+              + " max(v) AS max_val,"
+              + " quantileExact(0.25)(v) AS q1,"
+              + " quantileExact(0.50)(v) AS q2,"
+              + " quantileExact(0.75)(v) AS q3,"
+              + " count() AS cnt"
+              + " FROM ("
+              + " SELECT toFloat64OrNull(attribute_value) AS v"
+              + " FROM clinical_data_derived"
+              + " WHERE cancer_study_identifier IN (:studyIds)"
+              + " AND attribute_name = :attrId"
+              + " AND toFloat64OrNull(attribute_value) IS NOT NULL"
+              + cohortClause
+              + " )";
       var stats =
           jdbcClient
               .sql(statsSql)
-              .param("studyIds", studyIds)
-              .param("attrId", attrId)
+              .params(statsParams)
               .query(
                   (rs, rowNum) ->
                       new double[] {
@@ -439,14 +508,18 @@ public class ColumnStorePortalMetadataController {
       double q3 = stats[4];
 
       if (method == org.cbioportal.domain.studyview.DataBinMethod.MEDIAN) {
-        results.addAll(buildCutpointBins(studyIds, attrId, List.of(q2), true, true));
+        results.addAll(
+            buildCutpointBins(
+                studyIds, filterContext, applyCohortFilter, attrId, List.of(q2), true, true));
         continue;
       }
 
       if (method == org.cbioportal.domain.studyview.DataBinMethod.QUARTILE) {
         List<Double> cutpoints =
             java.util.stream.Stream.of(q1, q2, q3).distinct().sorted().toList();
-        results.addAll(buildCutpointBins(studyIds, attrId, cutpoints, true, true));
+        results.addAll(
+            buildCutpointBins(
+                studyIds, filterContext, applyCohortFilter, attrId, cutpoints, true, true));
         continue;
       }
 
@@ -479,7 +552,15 @@ public class ColumnStorePortalMetadataController {
         boolean hasLowerTail = cfg.minBinCutoff() != null || minVal <= firstEdge;
         boolean hasUpperTail =
             cfg.maxBinCutoff() != null || maxVal > cutpoints.get(cutpoints.size() - 1);
-        results.addAll(buildCutpointBins(studyIds, attrId, cutpoints, hasLowerTail, hasUpperTail));
+        results.addAll(
+            buildCutpointBins(
+                studyIds,
+                filterContext,
+                applyCohortFilter,
+                attrId,
+                cutpoints,
+                hasLowerTail,
+                hasUpperTail));
         continue;
       }
 
@@ -496,35 +577,38 @@ public class ColumnStorePortalMetadataController {
       int numMidBins = Math.max(1, (int) Math.round((lastEdge - firstEdge) / step));
       boolean hasUpperTail = maxVal > lastEdge;
 
+      Map<String, Object> binParams = new LinkedHashMap<>();
+      binParams.put("studyIds", studyIds);
+      binParams.put("attrId", attrId);
+      binParams.put("firstEdge", firstEdge);
+      binParams.put("lastEdge", lastEdge);
+      binParams.put("step", step);
+      binParams.put("numMidBins", numMidBins);
+      binParams.put("hasUpperTail", hasUpperTail);
+      String binCohortClause = buildBinCohortClause(filterContext, applyCohortFilter, binParams);
+
       String binSql =
-          """
-          SELECT
-              multiIf(
-                  v <= :firstEdge, -1,
-                  :hasUpperTail AND v > :lastEdge, :numMidBins,
-                  least(:numMidBins - 1, toInt64(floor((v - :firstEdge) / :step)))
-              ) AS bin_idx,
-              count() AS cnt
-          FROM (
-              SELECT toFloat64OrNull(attribute_value) AS v
-              FROM clinical_data_derived
-              WHERE cancer_study_identifier IN (:studyIds)
-                AND attribute_name = :attrId
-                AND toFloat64OrNull(attribute_value) IS NOT NULL
-          )
-          GROUP BY bin_idx
-          ORDER BY bin_idx ASC
-          """;
+          "SELECT"
+              + " multiIf("
+              + " v <= :firstEdge, -1,"
+              + " :hasUpperTail AND v > :lastEdge, :numMidBins,"
+              + " least(:numMidBins - 1, toInt64(floor((v - :firstEdge) / :step)))"
+              + " ) AS bin_idx,"
+              + " count() AS cnt"
+              + " FROM ("
+              + " SELECT toFloat64OrNull(attribute_value) AS v"
+              + " FROM clinical_data_derived"
+              + " WHERE cancer_study_identifier IN (:studyIds)"
+              + " AND attribute_name = :attrId"
+              + " AND toFloat64OrNull(attribute_value) IS NOT NULL"
+              + binCohortClause
+              + " )"
+              + " GROUP BY bin_idx"
+              + " ORDER BY bin_idx ASC";
       Map<Long, Long> countsByIdx = new LinkedHashMap<>();
       jdbcClient
           .sql(binSql)
-          .param("studyIds", studyIds)
-          .param("attrId", attrId)
-          .param("firstEdge", firstEdge)
-          .param("lastEdge", lastEdge)
-          .param("step", step)
-          .param("numMidBins", numMidBins)
-          .param("hasUpperTail", hasUpperTail)
+          .params(binParams)
           .query(
               (rs, rowNum) -> {
                 countsByIdx.put(rs.getLong("bin_idx"), rs.getLong("cnt"));
@@ -585,8 +669,26 @@ public class ColumnStorePortalMetadataController {
     return null;
   }
 
+  private static String buildBinCohortClause(
+      StudyViewFilterContext filterContext, boolean applyCohortFilter, Map<String, Object> params) {
+    if (!applyCohortFilter) {
+      return "";
+    }
+    String samplePred =
+        StudyViewFilterSqlBuilder.applyUsingSampleId("sample_unique_id", filterContext, params);
+    String patientPred =
+        StudyViewFilterSqlBuilder.applyUsingPatientId("patient_unique_id", filterContext, params);
+    return " AND ((type = 'sample' AND "
+        + samplePred
+        + ") OR (type = 'patient' AND "
+        + patientPred
+        + "))";
+  }
+
   private List<Map<String, Object>> buildCutpointBins(
       List<String> studyIds,
+      StudyViewFilterContext filterContext,
+      boolean applyCohortFilter,
       String attrId,
       List<Double> cutpoints,
       boolean includeLowerTail,
@@ -602,6 +704,7 @@ public class ColumnStorePortalMetadataController {
       params.put(pName, cutpoints.get(i));
     }
     caseExpr.append(" ELSE ").append(k - 1).append(" END");
+    String cohortClause = buildBinCohortClause(filterContext, applyCohortFilter, params);
 
     String sql =
         "SELECT "
@@ -612,6 +715,7 @@ public class ColumnStorePortalMetadataController {
             + " WHERE cancer_study_identifier IN (:studyIds)"
             + " AND attribute_name = :attrId"
             + " AND toFloat64OrNull(attribute_value) IS NOT NULL"
+            + cohortClause
             + ") t GROUP BY bin_idx ORDER BY bin_idx ASC";
 
     Map<Long, Long> countsByIdx = new LinkedHashMap<>();
