@@ -88,15 +88,13 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
     jdbcClient.sql("INSERT INTO sample_profile VALUES (200, 10)").update();
 
     jdbcClient
-        .sql("CREATE TABLE mutation_event (mutation_event_id INT, keyword VARCHAR(128))")
+        .sql(
+            "CREATE TABLE mutation_derived (molecularProfileId VARCHAR(64), sampleInternalId INT, entrezGeneId INT, keyword VARCHAR(128))")
         .update();
-    jdbcClient.sql("INSERT INTO mutation_event VALUES (1, 'IDH1 R132 missense')").update();
-
     jdbcClient
         .sql(
-            "CREATE TABLE mutation (mutation_event_id INT, genetic_profile_id INT, sample_id INT, entrez_gene_id INT)")
+            "INSERT INTO mutation_derived VALUES ('lgg_ucsf_2014_mutations', 200, 3417, 'IDH1 R132 missense')")
         .update();
-    jdbcClient.sql("INSERT INTO mutation VALUES (1, 10, 200, 3417)").update();
 
     MutationUseCases mutationUseCases = mock(MutationUseCases.class, RETURNS_DEEP_STUBS);
     when(mutationUseCases.fetchMetaMutationsUseCase().execute(any()))

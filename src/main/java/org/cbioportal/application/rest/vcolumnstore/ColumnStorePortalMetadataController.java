@@ -435,6 +435,70 @@ public class ColumnStorePortalMetadataController {
 
     boolean applyCohortFilter = !effectiveFilter.isUnfilteredStudyQuery();
 
+    // Batch stats across all non-CUSTOM attributes in a single ClickHouse query instead of N
+    // queries.
+    List<String> statsAttrIds = new java.util.ArrayList<>();
+    for (var attrFilter : request.attributes()) {
+      String attrId = attrFilter.attributeId();
+      if (attrId == null || attrId.isBlank()) {
+        continue;
+      }
+      org.cbioportal.domain.studyview.DataBinMethod method =
+          resolveDataBinMethod(attrFilter, dataBinMethod);
+      boolean isCustom =
+          method == org.cbioportal.domain.studyview.DataBinMethod.CUSTOM
+              && attrFilter.customBins() != null
+              && !attrFilter.customBins().isEmpty();
+      if (!isCustom && !statsAttrIds.contains(attrId)) {
+        statsAttrIds.add(attrId);
+      }
+    }
+
+    Map<String, double[]> statsByAttr = new LinkedHashMap<>();
+    if (!statsAttrIds.isEmpty()) {
+      Map<String, Object> statsParams = new LinkedHashMap<>();
+      statsParams.put("studyIds", studyIds);
+      statsParams.put("attrIds", statsAttrIds);
+      String cohortClause = buildBinCohortClause(filterContext, applyCohortFilter, statsParams);
+
+      String statsSql =
+          "SELECT"
+              + " attribute_name,"
+              + " min(v) AS min_val,"
+              + " max(v) AS max_val,"
+              + " quantileExact(0.25)(v) AS q1,"
+              + " quantileExact(0.50)(v) AS q2,"
+              + " quantileExact(0.75)(v) AS q3,"
+              + " count() AS cnt"
+              + " FROM ("
+              + " SELECT attribute_name, toFloat64OrNull(attribute_value) AS v"
+              + " FROM clinical_data_derived"
+              + " WHERE cancer_study_identifier IN (:studyIds)"
+              + " AND attribute_name IN (:attrIds)"
+              + " AND toFloat64OrNull(attribute_value) IS NOT NULL"
+              + cohortClause
+              + " )"
+              + " GROUP BY attribute_name";
+      jdbcClient
+          .sql(statsSql)
+          .params(statsParams)
+          .query(
+              (rs, rowNum) -> {
+                statsByAttr.put(
+                    rs.getString("attribute_name"),
+                    new double[] {
+                      rs.getDouble("min_val"),
+                      rs.getDouble("max_val"),
+                      rs.getDouble("q1"),
+                      rs.getDouble("q2"),
+                      rs.getDouble("q3"),
+                      rs.getLong("cnt")
+                    });
+                return null;
+              })
+          .list();
+    }
+
     List<Map<String, Object>> results = new java.util.ArrayList<>();
     for (var attrFilter : request.attributes()) {
       String attrId = attrFilter.attributeId();
@@ -462,43 +526,8 @@ public class ColumnStorePortalMetadataController {
         continue;
       }
 
-      Map<String, Object> statsParams = new LinkedHashMap<>();
-      statsParams.put("studyIds", studyIds);
-      statsParams.put("attrId", attrId);
-      String cohortClause = buildBinCohortClause(filterContext, applyCohortFilter, statsParams);
-
-      String statsSql =
-          "SELECT"
-              + " min(v) AS min_val,"
-              + " max(v) AS max_val,"
-              + " quantileExact(0.25)(v) AS q1,"
-              + " quantileExact(0.50)(v) AS q2,"
-              + " quantileExact(0.75)(v) AS q3,"
-              + " count() AS cnt"
-              + " FROM ("
-              + " SELECT toFloat64OrNull(attribute_value) AS v"
-              + " FROM clinical_data_derived"
-              + " WHERE cancer_study_identifier IN (:studyIds)"
-              + " AND attribute_name = :attrId"
-              + " AND toFloat64OrNull(attribute_value) IS NOT NULL"
-              + cohortClause
-              + " )";
-      var stats =
-          jdbcClient
-              .sql(statsSql)
-              .params(statsParams)
-              .query(
-                  (rs, rowNum) ->
-                      new double[] {
-                        rs.getDouble("min_val"),
-                        rs.getDouble("max_val"),
-                        rs.getDouble("q1"),
-                        rs.getDouble("q2"),
-                        rs.getDouble("q3"),
-                        rs.getLong("cnt")
-                      })
-              .single();
-      if (stats[5] == 0) {
+      double[] stats = statsByAttr.get(attrId);
+      if (stats == null || stats[5] == 0) {
         continue;
       }
       double minVal = stats[0];

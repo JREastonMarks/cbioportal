@@ -231,11 +231,20 @@ public class StudyViewService {
 
   public List<GenomicDataCountItem> getMutationCountsByGeneSpecific(
       StudyViewFilter studyViewFilter, List<GenomicDataFilter> genomicDataFilters) {
+    if (genomicDataFilters == null || genomicDataFilters.isEmpty()) {
+      return List.of();
+    }
     StudyViewFilterContext filterContext = buildStudyViewFilterContext(studyViewFilter);
+    List<String> hugoSymbols =
+        genomicDataFilters.stream().map(GenomicDataFilter::hugoGeneSymbol).distinct().toList();
+    Map<String, Map<String, Integer>> countsByGene =
+        genomicDataUseCases.getMutationCountsUseCase().executeBatch(filterContext, hugoSymbols);
     List<GenomicDataCountItem> items = new ArrayList<>(genomicDataFilters.size());
     for (GenomicDataFilter filter : genomicDataFilters) {
       Map<String, Integer> counts =
-          genomicDataUseCases.getMutationCountsUseCase().execute(filterContext, filter);
+          countsByGene.getOrDefault(
+              filter.hugoGeneSymbol(),
+              Map.of("mutatedCount", 0, "notMutatedCount", 0, "notProfiledCount", 0));
       items.add(createGenomicDataCountItemFromMutationCounts(filter, counts));
     }
     return List.copyOf(items);

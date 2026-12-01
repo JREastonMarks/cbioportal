@@ -79,6 +79,8 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
   public List<GenomicDataCount> getMolecularProfileSampleCounts(
       StudyViewFilterContext studyViewFilterContext) {
     Map<String, Object> params = new LinkedHashMap<>();
+    String studyScope =
+        appendStudyScope(studyViewFilterContext, "sample_derived.cancer_study_identifier", params);
     String sampleFilter =
         StudyViewFilterSqlBuilder.applyUsingSampleId(
             "sample_derived.sample_unique_id", studyViewFilterContext, params);
@@ -87,10 +89,11 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
         "SELECT replaceOne(genetic_profile.stable_id, concat(sample_derived.cancer_study_identifier, '_'), '') AS value, "
             + "genetic_profile.name AS label, "
             + "cast(count(sample_profile.genetic_profile_id) AS Int32) AS count "
-            + "FROM sample_profile "
-            + "LEFT JOIN sample_derived ON sample_profile.sample_id = sample_derived.internal_id "
-            + "LEFT JOIN genetic_profile ON sample_profile.genetic_profile_id = genetic_profile.genetic_profile_id "
+            + "FROM sample_derived "
+            + "INNER JOIN sample_profile ON sample_profile.sample_id = sample_derived.internal_id "
+            + "INNER JOIN genetic_profile ON sample_profile.genetic_profile_id = genetic_profile.genetic_profile_id "
             + "WHERE "
+            + studyScope
             + sampleFilter
             + " GROUP BY genetic_profile.stable_id, genetic_profile.name, sample_derived.cancer_study_identifier "
             + "SETTINGS use_query_cache = 1";
@@ -117,6 +120,7 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
     params.put("gd_profileType", profileType);
     params.put("gd_firstHugo", firstHugo);
     params.put("gd_hugoSymbols", hugoSymbols);
+    String studyScope = appendStudyScope(studyViewFilterContext, "cancer_study_identifier", params);
 
     String sampleCohortSubquery =
         StudyViewFilterSqlBuilder.buildSampleUniqueIdsSubquery(studyViewFilterContext, params);
@@ -129,6 +133,7 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
             + " AS value, "
             + "cast(count(alteration_value) AS Int32) AS count "
             + "FROM genetic_alteration_derived WHERE "
+            + studyScope
             + normValue
             + " != 'NA' AND profile_type = :gd_profileType "
             + "AND sample_unique_id IN ("
@@ -140,7 +145,9 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
             + ") SELECT attributeId, value, count FROM genomic_numerical_query "
             + "UNION ALL SELECT coalesce((SELECT attributeId FROM genomic_numerical_sum LIMIT 1), concat(:gd_firstHugo, :gd_profileType)) AS attributeId, "
             + "'NA' AS value, "
-            + "cast(((SELECT count(DISTINCT sample_unique_id) FROM sample_derived WHERE sample_unique_id IN ("
+            + "cast(((SELECT count(DISTINCT sample_unique_id) FROM sample_derived WHERE "
+            + studyScope
+            + "sample_unique_id IN ("
             + sampleCohortSubquery
             + ")) - coalesce((SELECT genomic_numerical_count FROM genomic_numerical_sum LIMIT 1), 0)) AS Int32) AS count "
             + "SETTINGS use_query_cache = 1";
@@ -163,6 +170,7 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
     params.put("gd_profileType", profileType);
     params.put("gd_firstHugo", firstHugo);
     params.put("gd_hugoSymbols", hugoSymbols);
+    String studyScope = appendStudyScope(studyViewFilterContext, "cancer_study_identifier", params);
 
     String sampleCohortSubquery =
         StudyViewFilterSqlBuilder.buildSampleUniqueIdsSubquery(studyViewFilterContext, params);
@@ -177,6 +185,7 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
             + "toString(alteration_value) AS value, "
             + "cast(count(*) AS Int32) AS count "
             + "FROM genetic_alteration_derived WHERE "
+            + studyScope
             + normValue
             + " != 'NA' AND profile_type = :gd_profileType "
             + "AND sample_unique_id IN ("
@@ -188,7 +197,9 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
             + ") SELECT hugoGeneSymbol, profileType, label, value, count FROM cna_count_query "
             + "UNION ALL SELECT coalesce((SELECT hugoGeneSymbol FROM cna_sum LIMIT 1), :gd_firstHugo) AS hugoGeneSymbol, "
             + ":gd_profileType AS profileType, 'NA' AS label, 'NA' AS value, "
-            + "cast(((SELECT count(DISTINCT sample_unique_id) FROM sample_derived WHERE sample_unique_id IN ("
+            + "cast(((SELECT count(DISTINCT sample_unique_id) FROM sample_derived WHERE "
+            + studyScope
+            + "sample_unique_id IN ("
             + sampleCohortSubquery
             + ")) - coalesce((SELECT cna_count FROM cna_sum LIMIT 1), 0)) AS Int32) AS count "
             + "SETTINGS use_query_cache = 1";
@@ -198,47 +209,102 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
     return groupRowsByGeneAndProfile(rows);
   }
 
+  private static String appendStudyScope(
+      StudyViewFilterContext ctx, String column, Map<String, Object> params) {
+    List<String> studyIds = ctx.effectiveStudyIds();
+    if (studyIds.isEmpty()) {
+      return "";
+    }
+    params.put("gd_studyIds", studyIds);
+    return column + " IN (:gd_studyIds) AND ";
+  }
+
   @Override
   public Map<String, Integer> getMutationCounts(
       StudyViewFilterContext studyViewFilterContext, GenomicDataFilter mutationFilter) {
+    String gene = mutationFilter.hugoGeneSymbol();
+    return getMutationCountsByGenes(studyViewFilterContext, List.of(gene))
+        .getOrDefault(gene, Map.of("mutatedCount", 0, "notMutatedCount", 0, "notProfiledCount", 0));
+  }
+
+  @Override
+  public Map<String, Map<String, Integer>> getMutationCountsByGenes(
+      StudyViewFilterContext studyViewFilterContext, List<String> hugoGeneSymbols) {
+    if (hugoGeneSymbols == null || hugoGeneSymbols.isEmpty()) {
+      return Map.of();
+    }
+    List<String> distinctGenes = hugoGeneSymbols.stream().distinct().toList();
     Map<String, Object> params = new LinkedHashMap<>();
-    params.put("gd_hugoGeneSymbol", mutationFilter.hugoGeneSymbol());
+    params.put("gd_hugoGeneSymbols", distinctGenes);
+    String studyScope = appendStudyScope(studyViewFilterContext, "cancer_study_identifier", params);
+    String sgpStudyScope =
+        studyScope.isEmpty() ? "" : "sgp.cancer_study_identifier IN (:gd_studyIds) AND ";
     String sampleCohortSubquery =
         StudyViewFilterSqlBuilder.buildSampleUniqueIdsSubquery(studyViewFilterContext, params);
 
     String sql =
-        "WITH profiled_count AS ("
-            + "SELECT count(DISTINCT sgp.sample_unique_id) "
+        "WITH cohort_total AS ("
+            + "SELECT cast(count(DISTINCT sample_unique_id) AS Int32) AS total_samples FROM sample_derived WHERE "
+            + studyScope
+            + "sample_unique_id IN ("
+            + sampleCohortSubquery
+            + ")"
+            + "), profiled_by_gene AS ("
+            + "SELECT gpg.gene AS hugo, cast(count(DISTINCT sgp.sample_unique_id) AS Int32) AS profiled_cnt "
             + "FROM sample_to_gene_panel_derived AS sgp "
             + "INNER JOIN gene_panel_to_gene_derived AS gpg ON sgp.gene_panel_id = gpg.gene_panel_id "
-            + "WHERE sgp.sample_unique_id IN ("
+            + "WHERE "
+            + sgpStudyScope
+            + "sgp.sample_unique_id IN ("
             + sampleCohortSubquery
-            + ") AND gpg.gene = :gd_hugoGeneSymbol AND sgp.alteration_type = 'MUTATION_EXTENDED'"
-            + "), mutated_count AS ("
-            + "SELECT count(DISTINCT sample_unique_id) FROM genomic_event_derived "
-            + "WHERE sample_unique_id IN ("
+            + ") AND gpg.gene IN (:gd_hugoGeneSymbols) AND sgp.alteration_type = 'MUTATION_EXTENDED' "
+            + "GROUP BY gpg.gene"
+            + "), mutated_by_gene AS ("
+            + "SELECT hugo_gene_symbol AS hugo, cast(count(DISTINCT sample_unique_id) AS Int32) AS mutated_cnt "
+            + "FROM genomic_event_derived WHERE "
+            + studyScope
+            + "sample_unique_id IN ("
             + sampleCohortSubquery
-            + ") AND hugo_gene_symbol = :gd_hugoGeneSymbol AND variant_type = 'mutation'"
-            + ") SELECT "
-            + "cast((SELECT * FROM mutated_count) AS Int32) AS mutatedCount, "
-            + "cast(((SELECT * FROM profiled_count) - (SELECT * FROM mutated_count)) AS Int32) AS notMutatedCount, "
-            + "cast(((SELECT count(DISTINCT sample_unique_id) FROM sample_derived WHERE sample_unique_id IN ("
-            + sampleCohortSubquery
-            + ")) - (SELECT * FROM profiled_count)) AS Int32) AS notProfiledCount "
+            + ") AND hugo_gene_symbol IN (:gd_hugoGeneSymbols) AND variant_type = 'mutation' "
+            + "GROUP BY hugo_gene_symbol"
+            + ") SELECT '' AS hugo, 0 AS kind, total_samples AS cnt FROM cohort_total "
+            + "UNION ALL SELECT hugo, 1 AS kind, profiled_cnt AS cnt FROM profiled_by_gene "
+            + "UNION ALL SELECT hugo, 2 AS kind, mutated_cnt AS cnt FROM mutated_by_gene "
             + "SETTINGS use_query_cache = 1";
 
-    return jdbcClient
+    int[] totalSamples = {0};
+    Map<String, Integer> profiledByGene = new LinkedHashMap<>();
+    Map<String, Integer> mutatedByGene = new LinkedHashMap<>();
+    jdbcClient
         .sql(sql)
         .params(params)
         .query(
             (rs, rowNum) -> {
-              Map<String, Integer> counts = new LinkedHashMap<>(3);
-              counts.put("mutatedCount", rs.getInt(1)); // 1: mutatedCount
-              counts.put("notMutatedCount", rs.getInt(2)); // 2: notMutatedCount
-              counts.put("notProfiledCount", rs.getInt(3)); // 3: notProfiledCount
-              return Map.copyOf(counts);
+              String hugo = rs.getString(1);
+              int kind = rs.getInt(2);
+              int cnt = rs.getInt(3);
+              if (kind == 0) {
+                totalSamples[0] = cnt;
+              } else if (kind == 1) {
+                profiledByGene.put(hugo, cnt);
+              } else if (kind == 2) {
+                mutatedByGene.put(hugo, cnt);
+              }
+              return null;
             })
-        .single();
+        .list();
+
+    Map<String, Map<String, Integer>> result = new LinkedHashMap<>(distinctGenes.size());
+    for (String hugo : distinctGenes) {
+      int mutated = mutatedByGene.getOrDefault(hugo, 0);
+      int profiled = profiledByGene.getOrDefault(hugo, 0);
+      Map<String, Integer> counts = new LinkedHashMap<>(3);
+      counts.put("mutatedCount", mutated);
+      counts.put("notMutatedCount", profiled - mutated);
+      counts.put("notProfiledCount", totalSamples[0] - profiled);
+      result.put(hugo, Map.copyOf(counts));
+    }
+    return result;
   }
 
   @Override
@@ -251,21 +317,26 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
       return List.of();
     }
     Map<String, Object> params = new LinkedHashMap<>();
+    String studyScope = appendStudyScope(studyViewFilterContext, "cancer_study_identifier", params);
+    String sgpStudyScope =
+        studyScope.isEmpty() ? "" : "sgp.cancer_study_identifier IN (:gd_studyIds) AND ";
     String sampleCohortSubquery =
         StudyViewFilterSqlBuilder.buildSampleUniqueIdsSubquery(studyViewFilterContext, params);
 
     StringBuilder sql = new StringBuilder("WITH ");
     if (includeSampleIds) {
-      List<String> studyIds = studyViewFilterContext.effectiveStudyIds();
-      params.put("gd_studyIds", studyIds);
       params.put("gd_hugoGeneSymbol", hugoGeneSymbol);
       sql.append(
-          "all_samples AS (SELECT sample_unique_id FROM sample_derived WHERE cancer_study_identifier IN (:gd_studyIds)), ");
+          "all_samples AS (SELECT sample_unique_id FROM sample_derived WHERE "
+              + (studyScope.isEmpty() ? "1 = 1" : "cancer_study_identifier IN (:gd_studyIds)")
+              + "), ");
     }
 
     sql.append(
             "mutated_samples AS (SELECT sample_unique_id, hugo_gene_symbol, mutation_type "
-                + "FROM genomic_event_derived WHERE sample_unique_id IN (")
+                + "FROM genomic_event_derived WHERE ")
+        .append(studyScope)
+        .append("sample_unique_id IN (")
         .append(sampleCohortSubquery)
         .append(") AND variant_type = 'mutation' ");
 
@@ -275,7 +346,9 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
               ", profiled_samples AS (SELECT DISTINCT sgp.sample_unique_id "
                   + "FROM sample_to_gene_panel_derived AS sgp "
                   + "INNER JOIN gene_panel_to_gene_derived AS gpg ON sgp.gene_panel_id = gpg.gene_panel_id "
-                  + "WHERE sgp.sample_unique_id IN (")
+                  + "WHERE ")
+          .append(sgpStudyScope)
+          .append("sgp.sample_unique_id IN (")
           .append(sampleCohortSubquery)
           .append(
               ") AND gpg.gene = :gd_hugoGeneSymbol AND sgp.alteration_type = 'MUTATION_EXTENDED') ");

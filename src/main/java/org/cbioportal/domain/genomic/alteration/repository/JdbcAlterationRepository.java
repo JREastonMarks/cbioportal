@@ -83,6 +83,16 @@ public class JdbcAlterationRepository implements AlterationRepository {
 
   private final JdbcClient jdbcClient;
 
+  private static String appendStudyScope(
+      StudyViewFilterContext ctx, String column, Map<String, Object> params) {
+    List<String> studyIds = ctx.effectiveStudyIds();
+    if (studyIds.isEmpty()) {
+      return "";
+    }
+    params.put("alt_studyIds", studyIds);
+    return column + " IN (:alt_studyIds) AND ";
+  }
+
   public JdbcAlterationRepository(JdbcClient jdbcClient) {
     this.jdbcClient = jdbcClient;
   }
@@ -91,6 +101,7 @@ public class JdbcAlterationRepository implements AlterationRepository {
   public List<AlterationCountByGene> getMutatedGenes(
       StudyViewFilterContext studyViewFilterContext) {
     Map<String, Object> params = new LinkedHashMap<>();
+    String studyScope = appendStudyScope(studyViewFilterContext, "cancer_study_identifier", params);
     String sampleFilter =
         StudyViewFilterSqlBuilder.applyUsingSampleId(
             "sample_unique_id", studyViewFilterContext, params);
@@ -109,6 +120,7 @@ public class JdbcAlterationRepository implements AlterationRepository {
                   AND mutation_status != 'UNCALLED'
                   AND
                 """)
+            .append(studyScope)
             .append(sampleFilter);
 
     AlterationFilterSqlBuilder.appendMutationAlterationFilter(
@@ -126,6 +138,7 @@ public class JdbcAlterationRepository implements AlterationRepository {
   public List<AlterationCountByGene> getStructuralVariantGenes(
       StudyViewFilterContext studyViewFilterContext) {
     Map<String, Object> params = new LinkedHashMap<>();
+    String studyScope = appendStudyScope(studyViewFilterContext, "cancer_study_identifier", params);
     String sampleFilter =
         StudyViewFilterSqlBuilder.applyUsingSampleId(
             "sample_unique_id", studyViewFilterContext, params);
@@ -143,6 +156,7 @@ public class JdbcAlterationRepository implements AlterationRepository {
                 WHERE variant_type = 'structural_variant'
                   AND
                 """)
+            .append(studyScope)
             .append(sampleFilter);
 
     AlterationFilterSqlBuilder.appendCustomAnnotationsFilter(
@@ -161,6 +175,7 @@ public class JdbcAlterationRepository implements AlterationRepository {
   @Override
   public List<CopyNumberCountByGene> getCnaGenes(StudyViewFilterContext studyViewFilterContext) {
     Map<String, Object> params = new LinkedHashMap<>();
+    String studyScope = appendStudyScope(studyViewFilterContext, "cancer_study_identifier", params);
     String sampleFilter =
         StudyViewFilterSqlBuilder.applyUsingSampleId(
             "sample_unique_id", studyViewFilterContext, params);
@@ -180,6 +195,7 @@ public class JdbcAlterationRepository implements AlterationRepository {
                 WHERE variant_type = 'cna'
                   AND
                 """)
+            .append(studyScope)
             .append(sampleFilter);
 
     AlterationFilterSqlBuilder.appendCnaAlterationFilter(
@@ -200,6 +216,8 @@ public class JdbcAlterationRepository implements AlterationRepository {
       List<MolecularProfile> molecularProfiles) {
     Map<String, Object> params = new LinkedHashMap<>();
     params.put("alt_type", alterationType);
+    String studyScope =
+        appendStudyScope(studyViewFilterContext, "stgp.cancer_study_identifier", params);
     String sampleFilter =
         StudyViewFilterSqlBuilder.applyUsingSampleId(
             "stgp.sample_unique_id", studyViewFilterContext, params);
@@ -216,6 +234,10 @@ public class JdbcAlterationRepository implements AlterationRepository {
             WHERE stgp.alteration_type = :alt_type
               AND stgp.gene_panel_id != 'WES'
             """);
+
+    if (!studyScope.isEmpty()) {
+      sql.append(" AND ").append(studyScope, 0, studyScope.length() - 5);
+    }
 
     if (molecularProfiles != null && !molecularProfiles.isEmpty()) {
       List<String> profileIds =

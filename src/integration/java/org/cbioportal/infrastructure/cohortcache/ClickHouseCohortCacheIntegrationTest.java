@@ -42,7 +42,13 @@ import org.cbioportal.domain.genomic.alteration.AlterationCountByGene;
 import org.cbioportal.domain.genomic.alteration.repository.JdbcAlterationRepository;
 import org.cbioportal.domain.genomic.alteration.usecase.AlterationCountByGeneUseCases;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
+import org.cbioportal.domain.genomic.count.repository.JdbcGenomicDataRepository;
 import org.cbioportal.domain.genomic.count.usecase.GenomicDataUseCases;
+import org.cbioportal.domain.genomic.mutation.Mutation;
+import org.cbioportal.domain.genomic.mutation.MutationMeta;
+import org.cbioportal.domain.genomic.mutation.MutationQueryOptions;
+import org.cbioportal.domain.genomic.mutation.repository.JdbcMutationRepository;
+import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.studyview.AndedPatientTreatmentFilters;
 import org.cbioportal.domain.studyview.ClinicalDataBinCountFilter;
 import org.cbioportal.domain.studyview.ClinicalDataBinFilter;
@@ -538,6 +544,43 @@ class ClickHouseCohortCacheIntegrationTest {
         assertEquals(1, cacheService.stats().cacheHits());
     }
 
+    @Test
+    void phaseAOptimizationsWorkEndToEndOnRealClickHouse() {
+        // 1. JdbcMutationRepository reading from mutation_derived (ID, SUMMARY, DETAILED, META, sort)
+        JdbcMutationRepository mutationRepo = new JdbcMutationRepository(jdbcClient);
+        MutationMeta meta =
+                mutationRepo.getMetaMutationsInMultipleMolecularProfiles(
+                        List.of("study_a_mutations"), List.of("S1", "S2"), List.of(7157, 5290));
+        assertEquals(3L, meta.totalCount());
+        assertEquals(2L, meta.sampleCount());
+
+        List<Mutation> detailed =
+                mutationRepo.getMutationsInMultipleMolecularProfiles(
+                        List.of("study_a_mutations"),
+                        List.of("S1"),
+                        List.of(7157),
+                        new MutationQueryOptions(ProjectionType.DETAILED, 10, 0, "startPosition", "ASC", false));
+        assertEquals(1, detailed.size());
+        assertEquals("TP53", detailed.getFirst().gene().hugoGeneSymbol());
+        assertEquals("R175H", detailed.getFirst().proteinChange());
+
+        // 2. JdbcGenomicDataRepository batched getMutationCountsByGenes (arrayJoin + study pruning)
+        JdbcGenomicDataRepository genomicRepo = new JdbcGenomicDataRepository(jdbcClient);
+        StudyViewFilterContext studyACtx =
+                StudyViewFilterFactory.make(StudyViewFilter.forStudies(List.of("study_a")), List.of());
+        var countsByGene =
+                genomicRepo.getMutationCountsByGenes(studyACtx, List.of("TP53", "PIK3CA", "NOT_MUTATED_GENE"));
+        assertEquals(2, countsByGene.get("TP53").get("mutatedCount"));
+        assertEquals(1, countsByGene.get("PIK3CA").get("mutatedCount"));
+        assertEquals(0, countsByGene.get("NOT_MUTATED_GENE").get("mutatedCount"));
+
+        // 3. Flipped sample_derived INNER JOIN sample_profile in getMolecularProfileSampleCounts
+        var profileCounts = genomicRepo.getMolecularProfileSampleCounts(studyACtx);
+        assertEquals(1, profileCounts.size());
+        assertEquals("mutations", profileCounts.getFirst().value());
+        assertEquals(2, profileCounts.getFirst().count());
+    }
+
     private static ClickHouseCohortCacheService newCacheService(JdbcClient client, Clock clock) {
         return new ClickHouseCohortCacheService(
                 client,
@@ -645,6 +688,62 @@ class ClickHouseCohortCacheIntegrationTest {
                                     ('study_a_P1', 'AGENT', 'CISPLATIN', 10, 20, 'TREATMENT', 'study_a'),
                                     ('study_a_P2', 'AGENT', 'CISPLATIN', 15, 25, 'TREATMENT', 'study_a'),
                                     ('study_b_P4', 'AGENT', 'CISPLATIN', 5,  12, 'TREATMENT', 'study_b')
+                                """)
+                .update();
+
+        jdbcClient
+                .sql(
+                        """
+                                INSERT INTO genetic_profile
+                                    (genetic_profile_id, stable_id, cancer_study_id, genetic_alteration_type,
+                                     datatype, name, description, show_profile_in_analysis_tab)
+                                VALUES
+                                    (10, 'study_a_mutations', 1, 'MUTATION_EXTENDED', 'MAF', 'Mutations', 'Mutations', 1)
+                                """)
+                .update();
+
+        jdbcClient
+                .sql(
+                        """
+                                INSERT INTO sample_profile (sample_id, genetic_profile_id, panel_id)
+                                VALUES (1, 10, NULL), (2, 10, NULL)
+                                """)
+                .update();
+
+        jdbcClient
+                .sql(
+                        """
+                                INSERT INTO sample_to_gene_panel_derived
+                                    (sample_unique_id, alteration_type, gene_panel_id, cancer_study_identifier, genetic_profile_id)
+                                VALUES
+                                    ('study_a_S1', 'MUTATION_EXTENDED', 'WES', 'study_a', 'study_a_mutations'),
+                                    ('study_a_S2', 'MUTATION_EXTENDED', 'WES', 'study_a', 'study_a_mutations')
+                                """)
+                .update();
+
+        jdbcClient
+                .sql(
+                        """
+                                INSERT INTO gene_panel_to_gene_derived (gene_panel_id, gene)
+                                VALUES ('WES', 'TP53'), ('WES', 'PIK3CA'), ('WES', 'NOT_MUTATED_GENE')
+                                """)
+                .update();
+
+        jdbcClient
+                .sql(
+                        """
+                                INSERT INTO mutation_derived
+                                    (molecularProfileId, sampleId, sampleInternalId, patientId, entrezGeneId, studyId,
+                                     center, mutationStatus, validationStatus, tumorAltCount, tumorRefCount,
+                                     normalAltCount, normalRefCount, aminoAcidChange, chr, startPosition, endPosition,
+                                     referenceAllele, tumorSeqAllele, proteinChange, mutationType, ncbiBuild, variantType,
+                                     refseqMrnaId, proteinPosStart, proteinPosEnd, keyword, annotationJSON,
+                                     driverFilter, driverFilterAnnotation, driverTiersFilter, driverTiersFilterAnnotation,
+                                     `GENE.entrezGeneId`, `GENE.hugoGeneSymbol`, `GENE.type`)
+                                VALUES
+                                    ('study_a_mutations', 'S1', 1, 'P1', 7157, 'study_a', 'MSK', 'SOMATIC', 'Valid', 10, 20, 0, 30, 'R175H', '17', 7578406, 7578406, 'C', 'T', 'R175H', 'Missense_Mutation', 'GRCh37', 'SNP', 'NM_000546', 175, 175, 'TP53 R175 missense', '{}', '', '', '', '', 7157, 'TP53', 'protein-coding'),
+                                    ('study_a_mutations', 'S1', 1, 'P1', 5290, 'study_a', 'MSK', 'SOMATIC', 'Valid', 12, 18, 0, 30, 'H1047R', '3', 178952085, 178952085, 'A', 'G', 'H1047R', 'Missense_Mutation', 'GRCh37', 'SNP', 'NM_006218', 1047, 1047, 'PIK3CA H1047 missense', '{}', '', '', '', '', 5290, 'PIK3CA', 'protein-coding'),
+                                    ('study_a_mutations', 'S2', 2, 'P2', 7157, 'study_a', 'MSK', 'SOMATIC', 'Valid', 15, 25, 0, 30, 'R248Q', '17', 7577538, 7577538, 'C', 'T', 'R248Q', 'Missense_Mutation', 'GRCh37', 'SNP', 'NM_000546', 248, 248, 'TP53 R248 missense', '{}', '', '', '', '', 7157, 'TP53', 'protein-coding')
                                 """)
                 .update();
     }

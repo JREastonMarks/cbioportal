@@ -46,96 +46,73 @@ public class JdbcMutationRepository implements MutationRepository {
               rs.getLong(2) // 2: COUNT(DISTINCT mutation.sample_id)
               );
 
-  private static final String FROM_BASE_SQL =
-      """
-      FROM mutation
-      INNER JOIN genetic_profile ON mutation.genetic_profile_id = genetic_profile.genetic_profile_id
-      INNER JOIN sample ON mutation.sample_id = sample.internal_id
-      INNER JOIN patient ON sample.patient_id = patient.internal_id
-      INNER JOIN cancer_study ON patient.cancer_study_id = cancer_study.cancer_study_id
-      LEFT JOIN alteration_driver_annotation
-          ON mutation.genetic_profile_id = alteration_driver_annotation.genetic_profile_id
-         AND mutation.sample_id = alteration_driver_annotation.sample_id
-         AND mutation.mutation_event_id = alteration_driver_annotation.alteration_event_id
-      """;
-
   private static final String SELECT_ID_SQL =
       """
       SELECT
-          genetic_profile.stable_id,
-          sample.stable_id,
-          patient.stable_id,
-          mutation.entrez_gene_id,
-          cancer_study.cancer_study_identifier
-      """
-          + FROM_BASE_SQL;
+          molecularProfileId,
+          sampleId,
+          patientId,
+          entrezGeneId,
+          studyId
+      FROM mutation_derived
+      """;
 
   private static final String SELECT_SUMMARY_COLUMNS =
       """
       SELECT
-          genetic_profile.stable_id,
-          sample.stable_id,
-          patient.stable_id,
-          mutation.entrez_gene_id,
-          cancer_study.cancer_study_identifier,
-          mutation.center,
-          mutation.mutation_status,
-          mutation.validation_status,
-          mutation.tumor_alt_count,
-          mutation.tumor_ref_count,
-          mutation.normal_alt_count,
-          mutation.normal_ref_count,
-          mutation.amino_acid_change,
-          mutation_event.chr,
-          mutation_event.start_position,
-          mutation_event.end_position,
-          mutation_event.reference_allele,
-          mutation_event.tumor_seq_allele,
-          mutation_event.protein_change,
-          mutation_event.mutation_type,
-          mutation_event.ncbi_build,
-          mutation_event.variant_type,
-          mutation_event.refseq_mrna_id,
-          mutation_event.protein_pos_start,
-          mutation_event.protein_pos_end,
-          mutation_event.keyword,
-          mutation.annotation_json,
-          alteration_driver_annotation.driver_filter,
-          alteration_driver_annotation.driver_filter_annotation,
-          alteration_driver_annotation.driver_tiers_filter,
-          alteration_driver_annotation.driver_tiers_filter_annotation
+          molecularProfileId,
+          sampleId,
+          patientId,
+          entrezGeneId,
+          studyId,
+          center,
+          mutationStatus,
+          validationStatus,
+          tumorAltCount,
+          tumorRefCount,
+          normalAltCount,
+          normalRefCount,
+          aminoAcidChange,
+          chr,
+          startPosition,
+          endPosition,
+          referenceAllele,
+          tumorSeqAllele,
+          proteinChange,
+          mutationType,
+          ncbiBuild,
+          variantType,
+          refseqMrnaId,
+          proteinPosStart,
+          proteinPosEnd,
+          keyword,
+          annotationJSON,
+          driverFilter,
+          driverFilterAnnotation,
+          driverTiersFilter,
+          driverTiersFilterAnnotation
       """;
 
   private static final String SELECT_SUMMARY_SQL =
-      SELECT_SUMMARY_COLUMNS
-          + FROM_BASE_SQL
-          + " INNER JOIN mutation_event ON mutation.mutation_event_id = mutation_event.mutation_event_id";
+      SELECT_SUMMARY_COLUMNS + " FROM mutation_derived";
 
   private static final String SELECT_DETAILED_SQL =
       SELECT_SUMMARY_COLUMNS
           + """
           ,
-          gene.entrez_gene_id,
-          gene.hugo_gene_symbol,
-          gene.type,
-          allele_specific_copy_number.ascn_integer_copy_number,
-          nullIf(allele_specific_copy_number.ascn_method, ''),
-          allele_specific_copy_number.ccf_expected_copies_upper,
-          allele_specific_copy_number.ccf_expected_copies,
-          allele_specific_copy_number.clonal,
-          allele_specific_copy_number.minor_copy_number,
-          allele_specific_copy_number.expected_alt_copies,
-          allele_specific_copy_number.total_copy_number
-          """
-          + FROM_BASE_SQL
-          + """
-           INNER JOIN mutation_event ON mutation.mutation_event_id = mutation_event.mutation_event_id
-           INNER JOIN gene ON mutation.entrez_gene_id = gene.entrez_gene_id
-           LEFT JOIN allele_specific_copy_number
-               ON mutation.mutation_event_id = allele_specific_copy_number.mutation_event_id
-              AND mutation.genetic_profile_id = allele_specific_copy_number.genetic_profile_id
-              AND mutation.sample_id = allele_specific_copy_number.sample_id
-          """;
+          `GENE.entrezGeneId`,
+          `GENE.hugoGeneSymbol`,
+          `GENE.type`,
+          `alleleSpecificCopyNumber.ascnIntegerCopyNumber`,
+          nullIf(`alleleSpecificCopyNumber.ascnMethod`, ''),
+          `alleleSpecificCopyNumber.ccfExpectedCopiesUpper`,
+          `alleleSpecificCopyNumber.ccfExpectedCopies`,
+          `alleleSpecificCopyNumber.clonal`,
+          `alleleSpecificCopyNumber.minorCopyNumber`,
+          `alleleSpecificCopyNumber.expectedAltCopies`,
+          `alleleSpecificCopyNumber.totalCopyNumber`
+      FROM mutation_derived
+      """;
 
   private final JdbcClient jdbcClient;
 
@@ -206,14 +183,12 @@ public class JdbcMutationRepository implements MutationRepository {
     }
     StringBuilder sql =
         new StringBuilder(
-                """
-                SELECT
-                    COUNT(*),
-                    COUNT(DISTINCT mutation.sample_id)
-                """)
-            .append(FROM_BASE_SQL)
-            .append(
-                " INNER JOIN mutation_event ON mutation.mutation_event_id = mutation_event.mutation_event_id");
+            """
+            SELECT
+                COUNT(*),
+                COUNT(DISTINCT sampleInternalId)
+            FROM mutation_derived
+            """);
 
     Map<String, Object> params = new LinkedHashMap<>();
     appendWhereClause(sql, params, molecularProfileIds, sampleIds, entrezGeneIds, false);
@@ -244,8 +219,7 @@ public class JdbcMutationRepository implements MutationRepository {
       String safeDir = "DESC".equalsIgnoreCase(opts.direction()) ? "DESC" : "ASC";
       sql.append(" ORDER BY ").append(safeSortCol).append(' ').append(safeDir);
     } else {
-      sql.append(
-          " ORDER BY genetic_profile.stable_id ASC, sample.stable_id ASC, mutation.entrez_gene_id ASC");
+      sql.append(" ORDER BY molecularProfileId ASC, sampleId ASC, entrezGeneId ASC");
     }
 
     if (opts.pageSize() > 0) {
@@ -271,26 +245,26 @@ public class JdbcMutationRepository implements MutationRepository {
       params.put("sampleIds", distinctSamples);
       if (distinctProfiles.size() == 1) {
         params.put("singleProfileId", distinctProfiles.iterator().next());
-        predicates.add("genetic_profile.stable_id = :singleProfileId");
-        predicates.add("sample.stable_id IN (:sampleIds)");
+        predicates.add("molecularProfileId = :singleProfileId");
+        predicates.add("sampleId IN (:sampleIds)");
       } else {
         params.put("molecularProfileIds", distinctProfiles);
-        predicates.add("sample.stable_id IN (:sampleIds)");
-        predicates.add("genetic_profile.stable_id IN (:molecularProfileIds)");
+        predicates.add("molecularProfileId IN (:molecularProfileIds)");
+        predicates.add("sampleId IN (:sampleIds)");
       }
     } else {
       params.put("molecularProfileIds", distinctProfiles);
-      predicates.add("genetic_profile.stable_id IN (:molecularProfileIds)");
+      predicates.add("molecularProfileId IN (:molecularProfileIds)");
     }
 
     if (entrezGeneIds != null && !entrezGeneIds.isEmpty()) {
       params.put("entrezGeneIds", entrezGeneIds);
-      predicates.add("mutation.entrez_gene_id IN (:entrezGeneIds)");
+      predicates.add("entrezGeneId IN (:entrezGeneIds)");
     }
 
     if (snpOnly) {
-      predicates.add("mutation_event.reference_allele IN ('A', 'T', 'C', 'G')");
-      predicates.add("mutation_event.tumor_seq_allele IN ('A', 'T', 'C', 'G')");
+      predicates.add("referenceAllele IN ('A', 'T', 'C', 'G')");
+      predicates.add("tumorSeqAllele IN ('A', 'T', 'C', 'G')");
     }
 
     sql.append(" WHERE ").append(String.join(" AND ", predicates));

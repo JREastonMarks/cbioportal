@@ -24,6 +24,9 @@ public interface GenomicDataRepository {
   Map<String, Integer> getMutationCounts(
       StudyViewFilterContext studyViewFilterContext, GenomicDataFilter mutationFilter);
 
+  Map<String, Map<String, Integer>> getMutationCountsByGenes(
+      StudyViewFilterContext studyViewFilterContext, List<String> hugoGeneSymbols);
+
   List<GenomicDataCountItem> getMutationCountsByType(
       StudyViewFilterContext studyViewFilterContext,
       List<GenomicDataFilter> genomicDataFilters,

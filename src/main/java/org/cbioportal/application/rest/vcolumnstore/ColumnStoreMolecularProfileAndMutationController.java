@@ -577,12 +577,11 @@ public class ColumnStoreMolecularProfileAndMutationController {
       jdbcClient
           .sql(
               """
-                  SELECT m.entrez_gene_id, COUNT(DISTINCT m.sample_id) AS cnt
-                  FROM mutation m
-                  INNER JOIN genetic_profile gp ON m.genetic_profile_id = gp.genetic_profile_id
-                  WHERE gp.stable_id = :profileId
-                    AND m.entrez_gene_id IN (:geneIds)
-                  GROUP BY m.entrez_gene_id
+                  SELECT entrezGeneId, COUNT(DISTINCT sampleInternalId) AS cnt
+                  FROM mutation_derived
+                  WHERE molecularProfileId = :profileId
+                    AND entrezGeneId IN (:geneIds)
+                  GROUP BY entrezGeneId
                   """)
           .param("profileId", molecularProfileId)
           .param("geneIds", geneIds)
@@ -598,14 +597,12 @@ public class ColumnStoreMolecularProfileAndMutationController {
         jdbcClient
             .sql(
                 """
-                    SELECT m.entrez_gene_id, me.keyword, COUNT(DISTINCT m.sample_id) AS cnt
-                    FROM mutation m
-                    INNER JOIN mutation_event me ON m.mutation_event_id = me.mutation_event_id
-                    INNER JOIN genetic_profile gp ON m.genetic_profile_id = gp.genetic_profile_id
-                    WHERE gp.stable_id = :profileId
-                      AND m.entrez_gene_id IN (:geneIds)
-                      AND me.keyword IN (:keywords)
-                    GROUP BY m.entrez_gene_id, me.keyword
+                    SELECT entrezGeneId, keyword, COUNT(DISTINCT sampleInternalId) AS cnt
+                    FROM mutation_derived
+                    WHERE molecularProfileId = :profileId
+                      AND entrezGeneId IN (:geneIds)
+                      AND keyword IN (:keywords)
+                    GROUP BY entrezGeneId, keyword
                     """)
             .param("profileId", molecularProfileId)
             .param("geneIds", geneIds)
