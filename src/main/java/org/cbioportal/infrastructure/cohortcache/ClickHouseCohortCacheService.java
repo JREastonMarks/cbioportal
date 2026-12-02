@@ -2,10 +2,16 @@ package org.cbioportal.infrastructure.cohortcache;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -49,11 +55,14 @@ public class ClickHouseCohortCacheService implements CohortMaterializer {
 
   private static final Logger LOG = LoggerFactory.getLogger(ClickHouseCohortCacheService.class);
 
+  private static final int EXPLICIT_INSERT_CHUNK_SIZE = 10_000;
+
   private final JdbcClient jdbcClient;
   private final String tableName;
   private final Duration tableTtl;
   private final Duration registryTtl;
   private final int minExplicitSampleIds;
+  private final int minExplicitIdListSize;
   private final Duration failureCooldown;
   private final Duration truncationCheckInterval;
   private final Duration inFlightWaitTimeout;
@@ -81,6 +90,7 @@ public class ClickHouseCohortCacheService implements CohortMaterializer {
         Duration.ofMinutes(properties.getRegistryTtlMinutes()),
         properties.getMaxEntries(),
         properties.getMinExplicitSampleIds(),
+        properties.getMinExplicitIdListSize(),
         Duration.ofSeconds(properties.getFailureCooldownSeconds()),
         Duration.ofSeconds(properties.getTruncationCheckIntervalSeconds()),
         Duration.ofSeconds(properties.getInFlightWaitTimeoutSeconds()),
@@ -94,6 +104,32 @@ public class ClickHouseCohortCacheService implements CohortMaterializer {
       Duration registryTtl,
       long maxEntries,
       int minExplicitSampleIds,
+      Duration failureCooldown,
+      Duration truncationCheckInterval,
+      Duration inFlightWaitTimeout,
+      Clock clock) {
+    this(
+        jdbcClient,
+        tableName,
+        tableTtl,
+        registryTtl,
+        maxEntries,
+        minExplicitSampleIds,
+        2_000,
+        failureCooldown,
+        truncationCheckInterval,
+        inFlightWaitTimeout,
+        clock);
+  }
+
+  public ClickHouseCohortCacheService(
+      JdbcClient jdbcClient,
+      String tableName,
+      Duration tableTtl,
+      Duration registryTtl,
+      long maxEntries,
+      int minExplicitSampleIds,
+      int minExplicitIdListSize,
       Duration failureCooldown,
       Duration truncationCheckInterval,
       Duration inFlightWaitTimeout,
@@ -133,6 +169,7 @@ public class ClickHouseCohortCacheService implements CohortMaterializer {
     this.tableTtl = tableTtl;
     this.registryTtl = registryTtl;
     this.minExplicitSampleIds = Math.max(1, minExplicitSampleIds);
+    this.minExplicitIdListSize = Math.max(1, minExplicitIdListSize);
     this.failureCooldown = failureCooldown;
     this.truncationCheckInterval = truncationCheckInterval;
     this.inFlightWaitTimeout = inFlightWaitTimeout;
@@ -189,6 +226,111 @@ public class ClickHouseCohortCacheService implements CohortMaterializer {
       return Optional.empty();
     } finally {
       inFlight.remove(filterHash, newFuture);
+    }
+  }
+
+  @Override
+  public Optional<MaterializedCohort> materializeExplicitIds(Collection<String> ids) {
+    if (ids == null || ids.size() < minExplicitIdListSize) {
+      bypasses.incrementAndGet();
+      return Optional.empty();
+    }
+
+    Instant now = clock.instant();
+    if (now.isBefore(disabledUntil.get())) {
+      bypasses.incrementAndGet();
+      return Optional.empty();
+    }
+
+    List<String> distinctSorted =
+        ids.stream().filter(Objects::nonNull).distinct().sorted().toList();
+    if (distinctSorted.size() < minExplicitIdListSize) {
+      bypasses.incrementAndGet();
+      return Optional.empty();
+    }
+
+    String cacheHash = hashExplicitIds(distinctSorted);
+    CachedCohort cached = lookupValidEntry(cacheHash, now);
+    if (cached != null) {
+      cacheHits.incrementAndGet();
+      return Optional.of(cached.cohort());
+    }
+
+    CompletableFuture<Optional<MaterializedCohort>> newFuture = new CompletableFuture<>();
+    CompletableFuture<Optional<MaterializedCohort>> existing =
+        inFlight.putIfAbsent(cacheHash, newFuture);
+    if (existing != null) {
+      coalescedWaiters.incrementAndGet();
+      return awaitInFlight(existing, cacheHash);
+    }
+
+    cacheMisses.incrementAndGet();
+    try {
+      CachedCohort rechecked = lookupValidEntry(cacheHash, clock.instant());
+      if (rechecked != null) {
+        cacheHits.incrementAndGet();
+        Optional<MaterializedCohort> hit = Optional.of(rechecked.cohort());
+        newFuture.complete(hit);
+        return hit;
+      }
+
+      Optional<MaterializedCohort> materialized =
+          materializeExplicitIdsIntoClickHouse(cacheHash, distinctSorted);
+      newFuture.complete(materialized);
+      return materialized;
+    } catch (Exception ex) {
+      handleWriteFailure(ex);
+      newFuture.complete(Optional.empty());
+      return Optional.empty();
+    } finally {
+      inFlight.remove(cacheHash, newFuture);
+    }
+  }
+
+  private Optional<MaterializedCohort> materializeExplicitIdsIntoClickHouse(
+      String cacheHash, List<String> distinctSortedIds) {
+    Instant now = clock.instant();
+    Instant expiresAt = now.plus(tableTtl);
+    Instant validUntil = now.plus(registryTtl);
+    String physicalKey = buildVersionedCohortKey(cacheHash, now);
+    long expiresEpoch = expiresAt.getEpochSecond();
+
+    String insertSql =
+        "INSERT INTO "
+            + tableName
+            + " (cohort_key, sample_unique_id, expires_at) "
+            + "SELECT :cc_cohortKey, id, toDateTime(:cc_expiresAtEpoch) "
+            + "FROM (SELECT arrayJoin([:cc_ids]) AS id)";
+
+    for (int offset = 0; offset < distinctSortedIds.size(); offset += EXPLICIT_INSERT_CHUNK_SIZE) {
+      List<String> chunk =
+          distinctSortedIds.subList(
+              offset, Math.min(offset + EXPLICIT_INSERT_CHUNK_SIZE, distinctSortedIds.size()));
+      jdbcClient
+          .sql(insertSql)
+          .param("cc_cohortKey", physicalKey)
+          .param("cc_expiresAtEpoch", expiresEpoch)
+          .param("cc_ids", chunk)
+          .update();
+    }
+
+    MaterializedCohort cohort = new MaterializedCohort(tableName, physicalKey, false);
+    registry.put(cacheHash, new CachedCohort(cohort, validUntil));
+    materializations.incrementAndGet();
+    return Optional.of(cohort);
+  }
+
+  private static String hashExplicitIds(List<String> distinctSortedIds) {
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      digest.update("explicit:".getBytes(StandardCharsets.UTF_8));
+      for (String id : distinctSortedIds) {
+        digest.update(id.getBytes(StandardCharsets.UTF_8));
+        digest.update((byte) '\0');
+      }
+      return "exp_" + HexFormat.of().formatHex(digest.digest());
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e);
     }
   }
 

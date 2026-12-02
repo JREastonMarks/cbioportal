@@ -35,6 +35,12 @@ public class CohortCacheProperties {
    */
   private int minExplicitSampleIds = 100;
 
+  /**
+   * Minimum number of unique IDs required before materializing a standalone explicit ID list
+   * (Results View / Group Comparison).
+   */
+  private int minExplicitIdListSize = 2_000;
+
   /** Cooldown in seconds before retrying after a ClickHouse write failure (e.g. read-only user). */
   private long failureCooldownSeconds = 300;
 
@@ -95,6 +101,14 @@ public class CohortCacheProperties {
 
   public void setMinExplicitSampleIds(int minExplicitSampleIds) {
     this.minExplicitSampleIds = minExplicitSampleIds;
+  }
+
+  public int getMinExplicitIdListSize() {
+    return minExplicitIdListSize;
+  }
+
+  public void setMinExplicitIdListSize(int minExplicitIdListSize) {
+    this.minExplicitIdListSize = minExplicitIdListSize;
   }
 
   public long getFailureCooldownSeconds() {

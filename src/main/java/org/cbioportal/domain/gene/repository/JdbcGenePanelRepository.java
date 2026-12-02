@@ -1,11 +1,14 @@
 package org.cbioportal.domain.gene.repository;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.cbioportal.domain.common.CountMeta;
 import org.cbioportal.domain.common.ProjectionType;
@@ -89,6 +92,8 @@ public class JdbcGenePanelRepository implements GenePanelRepository {
       """;
 
   private final JdbcClient jdbcClient;
+  private final Cache<String, List<GenePanel>> genePanelsCache =
+      Caffeine.newBuilder().expireAfterWrite(5, TimeUnit.MINUTES).maximumSize(32).build();
 
   public JdbcGenePanelRepository(JdbcClient jdbcClient) {
     this.jdbcClient = jdbcClient;
@@ -96,6 +101,14 @@ public class JdbcGenePanelRepository implements GenePanelRepository {
 
   @Override
   public List<GenePanel> getAllGenePanels(
+      ProjectionType projection, int pageSize, int pageNumber, String sortBy, String direction) {
+    String cacheKey =
+        projection + "|" + pageSize + "|" + pageNumber + "|" + sortBy + "|" + direction;
+    return genePanelsCache.get(
+        cacheKey, k -> queryAllGenePanels(projection, pageSize, pageNumber, sortBy, direction));
+  }
+
+  private List<GenePanel> queryAllGenePanels(
       ProjectionType projection, int pageSize, int pageNumber, String sortBy, String direction) {
     boolean idOnly = projection == ProjectionType.ID;
     StringBuilder sql =

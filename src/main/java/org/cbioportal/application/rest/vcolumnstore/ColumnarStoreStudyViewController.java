@@ -1,5 +1,6 @@
 package org.cbioportal.application.rest.vcolumnstore;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
@@ -31,6 +32,7 @@ import org.cbioportal.application.rest.response.GenomicDataCountItemDTO;
 import org.cbioportal.application.rest.response.PatientTreatmentReportDTO;
 import org.cbioportal.application.rest.response.SampleDTO;
 import org.cbioportal.application.rest.response.SampleTreatmentReportDTO;
+import org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil;
 import org.cbioportal.domain.clinical.ClinicalDataCountItem;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.genomic.count.GenomicDataCountItem;
@@ -43,6 +45,7 @@ import org.cbioportal.domain.studyview.GenomicDataFilter;
 import org.cbioportal.domain.studyview.MutationFilterCategorization;
 import org.cbioportal.domain.studyview.StudyViewFilter;
 import org.cbioportal.domain.studyview.StudyViewService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -52,6 +55,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 @Tag(name = "Study View", description = " ")
 @RestController
@@ -59,9 +63,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class ColumnarStoreStudyViewController {
 
   private final StudyViewService studyViewService;
+  private final ObjectMapper objectMapper;
 
   public ColumnarStoreStudyViewController(StudyViewService studyViewService) {
+    this(studyViewService, new ObjectMapper());
+  }
+
+  @Autowired
+  public ColumnarStoreStudyViewController(
+      StudyViewService studyViewService, ObjectMapper objectMapper) {
     this.studyViewService = studyViewService;
+    this.objectMapper = objectMapper;
   }
 
   @RequestMapping(
@@ -74,11 +86,14 @@ public class ColumnarStoreStudyViewController {
       responseCode = "200",
       description = "OK",
       content = @Content(array = @ArraySchema(schema = @Schema(implementation = SampleDTO.class))))
-  public ResponseEntity<List<SampleDTO>> fetchFilteredSamples(
+  public ResponseEntity<StreamingResponseBody> fetchFilteredSamples(
       @RequestParam(defaultValue = "false") Boolean negateFilters,
       @RequestBody(required = false) StudyViewFilter studyViewFilter) {
-    return ResponseEntity.ok(
-        SampleMapper.INSTANCE.toDtos(studyViewService.getFilteredSamples(studyViewFilter)));
+    return JsonStreamingResponseUtil.streamArray(
+        objectMapper,
+        () -> studyViewService.streamFilteredSamples(studyViewFilter),
+        SampleMapper.INSTANCE::toSampleDTO,
+        null);
   }
 
   @RequestMapping(

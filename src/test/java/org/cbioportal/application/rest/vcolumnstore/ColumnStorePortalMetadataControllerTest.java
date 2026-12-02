@@ -225,7 +225,7 @@ class ColumnStorePortalMetadataControllerTest {
   }
 
   @Test
-  void clinicalAttributeCountsAndCopyNumberSegmentsWork() {
+  void clinicalAttributeCountsAndCopyNumberSegmentsWork() throws Exception {
     var counts =
         controller.fetchClinicalAttributeCounts(
             new ColumnStorePortalMetadataController.ClinicalAttributeCountFilter(
@@ -238,7 +238,10 @@ class ColumnStorePortalMetadataControllerTest {
     var segs =
         controller.getCopyNumberSegmentsInSample(
             "lgg_ucsf_2014", "P01_Pri", "1", 100, 0, null, "ASC");
-    assertEquals(1, segs.getBody().size());
+    var segOut = new java.io.ByteArrayOutputStream();
+    segs.getBody().writeTo(segOut);
+    var segJson = new com.fasterxml.jackson.databind.ObjectMapper().readTree(segOut.toByteArray());
+    assertEquals(1, segJson.size());
     assertFalse(controller.fetchCopyNumberSegments(null).getBody() == null);
 
     // Empty/null bin counts

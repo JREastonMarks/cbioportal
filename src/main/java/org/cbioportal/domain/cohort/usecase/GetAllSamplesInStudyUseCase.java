@@ -1,6 +1,7 @@
 package org.cbioportal.domain.cohort.usecase;
 
 import java.util.List;
+import java.util.stream.Stream;
 import org.cbioportal.domain.cohort.Sample;
 import org.cbioportal.domain.cohort.repository.SampleRepository;
 import org.cbioportal.domain.common.ProjectionType;
@@ -31,6 +32,20 @@ public class GetAllSamplesInStudyUseCase {
       throw new StudyNotFoundException(studyId);
     }
     return sampleRepository.getAllSamplesInStudy(
+        studyId, projection, pageSize, pageNumber, sortBy, direction);
+  }
+
+  public Stream<Sample> stream(
+      String studyId,
+      ProjectionType projection,
+      int pageSize,
+      int pageNumber,
+      String sortBy,
+      String direction) {
+    if (!studyRepository.existsByStudyId(studyId)) {
+      throw new StudyNotFoundException(studyId);
+    }
+    return sampleRepository.streamAllSamplesInStudy(
         studyId, projection, pageSize, pageNumber, sortBy, direction);
   }
 }

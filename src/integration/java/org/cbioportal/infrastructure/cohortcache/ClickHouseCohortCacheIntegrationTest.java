@@ -634,6 +634,45 @@ class ClickHouseCohortCacheIntegrationTest {
         assertEquals(List.of("S1", "S3"), matched);
     }
 
+    @Test
+    void phaseCExplicitIdCohortCacheAndStreamingWorkEndToEndOnRealClickHouse() {
+        MutableClock clock = new MutableClock(Instant.now());
+        // Threshold = 2 unique IDs for test
+        ClickHouseCohortCacheService cacheService = new ClickHouseCohortCacheService(
+                jdbcClient,
+                "cohort_cache",
+                Duration.ofMinutes(240),
+                Duration.ofMinutes(210),
+                1_000,
+                100,
+                2,
+                Duration.ofSeconds(60),
+                Duration.ZERO,
+                Duration.ofSeconds(10),
+                clock);
+
+        // Below threshold (1 ID) bypasses cohort_cache
+        assertTrue(cacheService.materializeExplicitIds(List.of("study_a_S1")).isEmpty());
+
+        // At/above threshold (3 IDs) materializes into cohort_cache and hits registry on 2nd call
+        List<String> explicitIds = List.of("study_a_S1", "study_a_S2", "study_b_S4");
+        MaterializedCohort materialized = cacheService.materializeExplicitIds(explicitIds).orElseThrow();
+        assertFalse(materialized.empty());
+        assertEquals(Optional.of(materialized), cacheService.materializeExplicitIds(explicitIds));
+        assertEquals(1, cacheService.stats().materializations());
+        assertEquals(1, cacheService.stats().cacheHits());
+
+        // JdbcSampleRepository wired with CohortMaterializer uses cohort_cache transparently
+        JdbcSampleRepository cachedSampleRepo = new JdbcSampleRepository(jdbcClient, cacheService);
+        try (var stream = cachedSampleRepo.streamSamples(
+                List.of("study_a", "study_a", "study_b"),
+                List.of("S1", "S2", "S4"),
+                org.cbioportal.domain.common.ProjectionType.ID)) {
+            List<String> fetched = stream.map(Sample::sampleId).sorted().toList();
+            assertEquals(List.of("S1", "S2", "S4"), fetched);
+        }
+    }
+
     private static ClickHouseCohortCacheService newCacheService(JdbcClient client, Clock clock) {
         return new ClickHouseCohortCacheService(
                 client,

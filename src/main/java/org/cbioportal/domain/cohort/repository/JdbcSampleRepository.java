@@ -17,8 +17,11 @@ import org.cbioportal.domain.cohort.Sample;
 import org.cbioportal.domain.common.CountMeta;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.study.CancerStudyMetadata;
+import org.cbioportal.domain.studyview.CohortMaterializer;
+import org.cbioportal.domain.studyview.MaterializedCohort;
 import org.cbioportal.domain.studyview.StudyViewFilterContext;
 import org.cbioportal.domain.studyview.StudyViewFilterSqlBuilder;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -176,9 +179,18 @@ public class JdbcSampleRepository implements SampleRepository {
       """;
 
   private final JdbcClient jdbcClient;
+  private final CohortMaterializer cohortMaterializer;
 
   public JdbcSampleRepository(JdbcClient jdbcClient) {
+    this(jdbcClient, CohortMaterializer.NOOP);
+  }
+
+  @Autowired
+  public JdbcSampleRepository(
+      JdbcClient jdbcClient, @Autowired(required = false) CohortMaterializer cohortMaterializer) {
     this.jdbcClient = jdbcClient;
+    this.cohortMaterializer =
+        cohortMaterializer != null ? cohortMaterializer : CohortMaterializer.NOOP;
   }
 
   @Override
@@ -225,22 +237,38 @@ public class JdbcSampleRepository implements SampleRepository {
   @Override
   public List<Sample> fetchSamples(
       List<String> studyIds, List<String> sampleIds, ProjectionType projection) {
+    try (Stream<Sample> stream = streamSamples(studyIds, sampleIds, projection)) {
+      return stream.toList();
+    }
+  }
+
+  @Override
+  public Stream<Sample> streamSamples(
+      List<String> studyIds, List<String> sampleIds, ProjectionType projection) {
     if (studyIds == null || studyIds.isEmpty()) {
-      return List.of();
+      return Stream.empty();
     }
     StringBuilder sql = new StringBuilder(selectClause(projection));
     Map<String, Object> params = new LinkedHashMap<>();
     appendCaseAndStudyWhere(sql, params, studyIds, sampleIds, null, null);
     sql.append(" ORDER BY sample_stable_id ASC SETTINGS use_query_cache = 1");
 
-    return jdbcClient.sql(sql.toString()).params(params).query(rowMapper(projection)).list();
+    return jdbcClient.sql(sql.toString()).params(params).query(rowMapper(projection)).stream();
   }
 
   @Override
   public List<Sample> fetchSamplesBySampleListIds(
       Collection<String> sampleListIds, ProjectionType projection) {
+    try (Stream<Sample> stream = streamSamplesBySampleListIds(sampleListIds, projection)) {
+      return stream.toList();
+    }
+  }
+
+  @Override
+  public Stream<Sample> streamSamplesBySampleListIds(
+      Collection<String> sampleListIds, ProjectionType projection) {
     if (sampleListIds == null || sampleListIds.isEmpty()) {
-      return List.of();
+      return Stream.empty();
     }
     String sql =
         selectClause(projection)
@@ -258,7 +286,7 @@ public class JdbcSampleRepository implements SampleRepository {
         .sql(sql)
         .param("sampleListIds", sampleListIds)
         .query(rowMapper(projection))
-        .list();
+        .stream();
   }
 
   @Override
@@ -307,6 +335,18 @@ public class JdbcSampleRepository implements SampleRepository {
       String sortBy,
       String direction) {
     return querySamples(
+        List.of(studyId), null, null, null, projection, pageSize, pageNumber, sortBy, direction);
+  }
+
+  @Override
+  public Stream<Sample> streamAllSamplesInStudy(
+      String studyId,
+      ProjectionType projection,
+      int pageSize,
+      int pageNumber,
+      String sortBy,
+      String direction) {
+    return streamQuerySamples(
         List.of(studyId), null, null, null, projection, pageSize, pageNumber, sortBy, direction);
   }
 
@@ -387,6 +427,20 @@ public class JdbcSampleRepository implements SampleRepository {
   }
 
   @Override
+  public Stream<Sample> streamAllSamples(
+      String keyword,
+      Collection<String> studyIds,
+      ProjectionType projection,
+      int pageSize,
+      int pageNumber,
+      String sort,
+      String direction) {
+    List<String> studyList = studyIds == null ? null : List.copyOf(studyIds);
+    return streamQuerySamples(
+        studyList, null, null, keyword, projection, pageSize, pageNumber, sort, direction);
+  }
+
+  @Override
   public CountMeta getMetaSamples(String keyword, Collection<String> studyIds) {
     if (studyIds != null && studyIds.isEmpty()) {
       return new CountMeta(0L);
@@ -410,8 +464,33 @@ public class JdbcSampleRepository implements SampleRepository {
       int pageNumber,
       String sortBy,
       String direction) {
+    try (Stream<Sample> stream =
+        streamQuerySamples(
+            studyIds,
+            sampleIds,
+            patientId,
+            keyword,
+            projection,
+            pageSize,
+            pageNumber,
+            sortBy,
+            direction)) {
+      return stream.toList();
+    }
+  }
+
+  private Stream<Sample> streamQuerySamples(
+      List<String> studyIds,
+      List<String> sampleIds,
+      String patientId,
+      String keyword,
+      ProjectionType projection,
+      int pageSize,
+      int pageNumber,
+      String sortBy,
+      String direction) {
     if (studyIds != null && studyIds.isEmpty()) {
-      return List.of();
+      return Stream.empty();
     }
     StringBuilder sql = new StringBuilder(selectClause(projection));
     Map<String, Object> params = new LinkedHashMap<>();
@@ -419,10 +498,10 @@ public class JdbcSampleRepository implements SampleRepository {
     appendSortAndLimit(sql, params, projection, keyword, sortBy, direction, pageSize, pageNumber);
     sql.append(" SETTINGS use_query_cache = 1");
 
-    return jdbcClient.sql(sql.toString()).params(params).query(rowMapper(projection)).list();
+    return jdbcClient.sql(sql.toString()).params(params).query(rowMapper(projection)).stream();
   }
 
-  private static void appendCaseAndStudyWhere(
+  private void appendCaseAndStudyWhere(
       StringBuilder sql,
       Map<String, Object> params,
       List<String> studyIds,
@@ -440,18 +519,41 @@ public class JdbcSampleRepository implements SampleRepository {
         && !studyIds.isEmpty()) {
       Set<String> distinctStudies = new LinkedHashSet<>(studyIds);
       if (distinctStudies.size() == 1) {
-        params.put("singleStudyId", distinctStudies.iterator().next());
-        params.put("sampleIds", sampleIds);
+        String singleStudy = distinctStudies.iterator().next();
+        params.put("singleStudyId", singleStudy);
         predicates.add("sample_derived.cancer_study_identifier = :singleStudyId");
-        predicates.add("sample_stable_id IN (:sampleIds)");
+        Optional<MaterializedCohort> cached =
+            cohortMaterializer.materializeExplicitIds(
+                sampleIds.stream().map(id -> singleStudy + "_" + id).toList());
+        if (cached.isPresent()) {
+          params.put("cc_explicitKey", cached.get().cohortKey());
+          predicates.add(
+              "sample_derived.sample_unique_id IN (SELECT sample_unique_id FROM "
+                  + cached.get().tableName()
+                  + " WHERE cohort_key = :cc_explicitKey)");
+        } else {
+          params.put("sampleIds", sampleIds);
+          predicates.add("sample_stable_id IN (:sampleIds)");
+        }
       } else {
         int pairCount = Math.min(studyIds.size(), sampleIds.size());
         List<String> tuples = new ArrayList<>(pairCount);
         for (int i = 0; i < pairCount; i++) {
           tuples.add(studyIds.get(i) + "_" + sampleIds.get(i));
         }
-        params.put("studyAndSampleTuples", tuples);
-        predicates.add("sample_unique_id IN (:studyAndSampleTuples)");
+        Optional<MaterializedCohort> cached = cohortMaterializer.materializeExplicitIds(tuples);
+        if (cached.isPresent()) {
+          params.put("studyIds", List.copyOf(distinctStudies));
+          params.put("cc_explicitKey", cached.get().cohortKey());
+          predicates.add("sample_derived.cancer_study_identifier IN (:studyIds)");
+          predicates.add(
+              "sample_derived.sample_unique_id IN (SELECT sample_unique_id FROM "
+                  + cached.get().tableName()
+                  + " WHERE cohort_key = :cc_explicitKey)");
+        } else {
+          params.put("studyAndSampleTuples", tuples);
+          predicates.add("sample_unique_id IN (:studyAndSampleTuples)");
+        }
       }
     }
 
