@@ -141,3 +141,15 @@ SELECT throwIf(
 DROP TABLE IF EXISTS resource_sample;
 DROP TABLE IF EXISTS resource_patient;
 DROP TABLE IF EXISTS resource_study;
+
+## db_schema_version: 3.2.0
+## description: Add TTL-backed cohort_cache table for materializing filtered Study View cohorts
+CREATE TABLE IF NOT EXISTS cohort_cache (
+    `cohort_key` String,
+    `sample_unique_id` String,
+    `expires_at` DateTime
+) ENGINE = MergeTree()
+PARTITION BY toStartOfHour(expires_at)
+ORDER BY (cohort_key, sample_unique_id)
+TTL expires_at DELETE
+SETTINGS ttl_only_drop_parts = 1;

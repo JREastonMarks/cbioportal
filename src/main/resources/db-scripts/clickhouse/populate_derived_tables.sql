@@ -546,6 +546,9 @@ EXCHANGE TABLES mutation_derived AND mutation_derived_temp;
 EXCHANGE TABLES generic_assay_profile_entity_derived AND generic_assay_profile_entity_derived_temp;
 EXCHANGE TABLES generic_assay_meta_derived AND generic_assay_meta_derived_temp;
 
+-- Clear cached filtered cohorts now that derived tables have been swapped.
+TRUNCATE TABLE IF EXISTS cohort_cache;
+
 DROP TABLE IF EXISTS sample_to_gene_panel_derived_temp;
 DROP TABLE IF EXISTS gene_panel_to_gene_derived_temp;
 DROP TABLE IF EXISTS sample_derived_temp;

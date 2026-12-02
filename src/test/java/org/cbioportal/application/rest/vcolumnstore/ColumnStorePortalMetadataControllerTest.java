@@ -9,15 +9,23 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.cbioportal.domain.genomic.cna.CopyNumberSegment;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
 import org.cbioportal.domain.studyview.ClinicalDataBinCountFilter;
 import org.cbioportal.domain.studyview.ClinicalDataBinFilter;
+import org.cbioportal.domain.studyview.ClinicalDataFilter;
+import org.cbioportal.domain.studyview.DataFilterValue;
+import org.cbioportal.domain.studyview.MaterializedCohort;
 import org.cbioportal.domain.studyview.StudyViewFilter;
+import org.cbioportal.domain.studyview.StudyViewFilterContext;
+import org.cbioportal.domain.studyview.StudyViewFilterFactory;
+import org.cbioportal.domain.studyview.StudyViewService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -246,20 +254,13 @@ class ColumnStorePortalMetadataControllerTest {
     // hasUpperTail=true)
     when(mockJdbc
             .sql(org.mockito.ArgumentMatchers.contains("quantileExact"))
-            .param(any(), any())
-            .param(any(), any())
+            .params(any(Map.class))
             .query(any(org.springframework.jdbc.core.RowMapper.class))
             .single())
         .thenReturn(new double[] {20.0, 100.0, 25.0, 35.0, 45.0, 20.0});
     when(mockJdbc
             .sql(org.mockito.ArgumentMatchers.contains("multiIf"))
-            .param(any(), any())
-            .param(any(), any())
-            .param(any(), any())
-            .param(any(), any())
-            .param(any(), any())
-            .param(any(), any())
-            .param(any(), any())
+            .params(any(Map.class))
             .query(any(org.springframework.jdbc.core.RowMapper.class))
             .list())
         .thenReturn(List.of());
@@ -267,8 +268,7 @@ class ColumnStorePortalMetadataControllerTest {
     var binController =
         new ColumnStorePortalMetadataController(
             mockJdbc, cnaRepository, "7.2.6", "m", "a", "a", "v", "v", "m", "m", "e", "u", false);
-    StudyViewFilter svf = mock(StudyViewFilter.class);
-    when(svf.studyIds()).thenReturn(List.of("lgg_ucsf_2014"));
+    StudyViewFilter svf = StudyViewFilter.forStudies(List.of("lgg_ucsf_2014"));
     var attr = new ClinicalDataBinFilter("AGE", false, null, null, null, null, null);
     var resp =
         binController.fetchClinicalDataBinCounts(
@@ -280,8 +280,7 @@ class ColumnStorePortalMetadataControllerTest {
     // Also cover zero-count & flat-range branches + lower tail bin
     when(mockJdbc
             .sql(org.mockito.ArgumentMatchers.contains("quantileExact"))
-            .param(any(), any())
-            .param(any(), any())
+            .params(any(Map.class))
             .query(any(org.springframework.jdbc.core.RowMapper.class))
             .single())
         .thenReturn(new double[] {0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
@@ -300,14 +299,13 @@ class ColumnStorePortalMetadataControllerTest {
     JdbcClient mockJdbc = mock(JdbcClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
     when(mockJdbc
             .sql(org.mockito.ArgumentMatchers.contains("quantileExact"))
-            .param(any(), any())
-            .param(any(), any())
+            .params(any(Map.class))
             .query(any(org.springframework.jdbc.core.RowMapper.class))
             .single())
         .thenReturn(new double[] {10.0, 90.0, 25.0, 40.0, 60.0, 10.0});
     when(mockJdbc
             .sql(org.mockito.ArgumentMatchers.contains("CASE"))
-            .params(any(java.util.Map.class))
+            .params(any(Map.class))
             .query(any(org.springframework.jdbc.core.RowMapper.class))
             .list())
         .thenReturn(List.of());
@@ -315,8 +313,7 @@ class ColumnStorePortalMetadataControllerTest {
     var binController =
         new ColumnStorePortalMetadataController(
             mockJdbc, cnaRepository, "7.2.6", "m", "a", "a", "v", "v", "m", "m", "e", "u", false);
-    StudyViewFilter svf = mock(StudyViewFilter.class);
-    when(svf.studyIds()).thenReturn(List.of("lgg_ucsf_2014"));
+    StudyViewFilter svf = StudyViewFilter.forStudies(List.of("lgg_ucsf_2014"));
 
     // MEDIAN: 2 bins (<= 40.0 and > 40.0)
     var medianAttr =
@@ -414,5 +411,106 @@ class ColumnStorePortalMetadataControllerTest {
     assertEquals(">", customBins.get(2).get("specialValue"));
     assertEquals(50.0, customBins.get(2).get("start"));
     assertEquals(0L, customBins.get(2).get("count"));
+  }
+
+  @Test
+  void fetchClinicalDataBinCountsUsesCohortCacheAndCrossFiltersSingleAttribute() {
+    JdbcClient mockJdbc = mock(JdbcClient.class);
+    List<String> executedSqls = new java.util.ArrayList<>();
+    when(mockJdbc.sql(any(String.class)))
+        .thenAnswer(
+            inv -> {
+              String sql = inv.getArgument(0);
+              executedSqls.add(sql);
+              JdbcClient.StatementSpec spec = mock(JdbcClient.StatementSpec.class);
+              JdbcClient.MappedQuerySpec<Object> querySpec = mock(JdbcClient.MappedQuerySpec.class);
+              when(spec.params(any(Map.class))).thenReturn(spec);
+              when(spec.query(any(org.springframework.jdbc.core.RowMapper.class)))
+                  .thenReturn(querySpec);
+              if (sql.contains("quantileExact")) {
+                when(querySpec.single())
+                    .thenReturn(new double[] {30.0, 70.0, 40.0, 50.0, 60.0, 5.0});
+              } else {
+                when(querySpec.list()).thenReturn(List.of());
+              }
+              return spec;
+            });
+
+    StudyViewService mockStudyViewService = mock(StudyViewService.class);
+    ArgumentCaptor<StudyViewFilter> filterCaptor = ArgumentCaptor.forClass(StudyViewFilter.class);
+    when(mockStudyViewService.buildStudyViewFilterContext(filterCaptor.capture()))
+        .thenAnswer(
+            inv -> {
+              StudyViewFilter passed = inv.getArgument(0);
+              StudyViewFilterContext ctx = StudyViewFilterFactory.make(passed, List.of());
+              return ctx.withMaterializedCohort(
+                  new MaterializedCohort("cohort_cache", "bin_cohort_key_1", false));
+            });
+
+    var binController =
+        new ColumnStorePortalMetadataController(
+            mockJdbc,
+            cnaRepository,
+            mockStudyViewService,
+            "7.2.6",
+            "m",
+            "a",
+            "a",
+            "v",
+            "v",
+            "m",
+            "m",
+            "e",
+            "u",
+            false);
+
+    StudyViewFilter filter =
+        new StudyViewFilter(
+            null,
+            List.of("lgg_ucsf_2014"),
+            List.of(
+                new ClinicalDataFilter("SEX", List.of(DataFilterValue.ofValue("Female"))),
+                new ClinicalDataFilter(
+                    "AGE",
+                    List.of(DataFilterValue.ofRange(java.math.BigDecimal.valueOf(40), null)))),
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null);
+
+    var attr = new ClinicalDataBinFilter("AGE", false, null, null, null, null, null);
+    var resp =
+        binController.fetchClinicalDataBinCounts(
+            new ClinicalDataBinCountFilter(List.of(attr), filter), "STATIC");
+    assertEquals(200, resp.getStatusCode().value());
+
+    // Verify self-filter on AGE was dropped (cross-filtering), while SEX filter remained
+    StudyViewFilter passedFilter = filterCaptor.getValue();
+    assertEquals(1, passedFilter.clinicalDataFilters().size());
+    assertEquals("SEX", passedFilter.clinicalDataFilters().getFirst().attributeId());
+
+    // Verify both stats and bin SQL reference cohort_cache for sample and patient rows
+    assertEquals(2, executedSqls.size());
+    assertTrue(
+        executedSqls.stream()
+            .allMatch(
+                sql ->
+                    sql.contains("cohort_cache")
+                        && sql.contains("type = 'sample'")
+                        && sql.contains("type = 'patient'")));
   }
 }

@@ -377,6 +377,13 @@ privileges for that table as well:
 
 `GRANT INSERT, ALTER, TRUNCATE ON my_cbioportal_db.data_access_tokens TO my_cbioportal_user`
 
+To enable the Study View TTL cohort cache (`cohort-cache.enabled=true`, the default), also grant
+`INSERT` on `cohort_cache` (expired partitions are dropped automatically by ClickHouse TTL, so no
+`ALTER`, `DELETE`, or `DROP` privilege is needed; if omitted, the backend falls back transparently
+to inline filter subqueries):
+
+`GRANT INSERT ON my_cbioportal_db.cohort_cache TO my_cbioportal_user`
+
 ### import and migration user privileges
 
 Importing data into the cBioPortal database, or migrating the database schema requires additional

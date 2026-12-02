@@ -513,4 +513,32 @@ feature.study.export.timeout_ms=600000
 # robots.txt also gets a comment pointing to /llms.txt.
 # llms_txt.location=file:/cbioportal/llms.txt
 
+# ClickHouse TTL cohort cache for Study View filtered queries.
+# Materializes the matching sample_unique_id set of complex StudyViewFilter queries once into the
+# ClickHouse cohort_cache table (with hourly partitions and automatic TTL drops) so parallel and
+# follow-up Study View requests reuse the cohort instead of re-evaluating the multi-table INTERSECT
+# filter subquery on every chart. Unfiltered study queries and small explicit sample-ID lists bypass
+# the cache automatically. Requires INSERT privilege on the configured table; if the table is absent
+# or the database user is read-only, the backend logs a warning and falls back transparently to
+# inline filter subqueries.
+# cohort-cache.enabled=true
+# Target table (may be database-qualified). Must already exist via schema.sql / migrate_schema.sql.
+# cohort-cache.table=cohort_cache
+# ClickHouse row/partition TTL in minutes (default: 240 = 4 hours).
+# cohort-cache.table-ttl-minutes=240
+# App-side registry TTL in minutes; must be strictly less than table-ttl-minutes so in-flight queries
+# never see rows disappear mid-execution and SQL stays deterministic for ClickHouse query cache
+# (default: 210 = 3.5 hours).
+# cohort-cache.registry-ttl-minutes=210
+# Maximum number of cohort metadata entries kept in the in-process Caffeine registry.
+# cohort-cache.max-entries=10000
+# Minimum number of explicit sampleIdentifiers required before materializing a sample-ID-only filter.
+# cohort-cache.min-explicit-sample-ids=100
+# Cooldown in seconds before retrying ClickHouse cohort materialization after a write failure
+# (e.g. read-only user or missing table).
+# cohort-cache.failure-cooldown-seconds=300
+# Interval in seconds between lightweight table-truncation checks (detects populate_derived_tables.sql
+# running TRUNCATE TABLE cohort_cache against a live backend).
+# cohort-cache.truncation-check-interval-seconds=60
+
 # EOL - Do not delete the following lines

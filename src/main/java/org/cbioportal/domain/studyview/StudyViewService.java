@@ -35,6 +35,7 @@ import org.cbioportal.domain.profile.MolecularProfile;
 import org.cbioportal.domain.treatment.PatientTreatmentReport;
 import org.cbioportal.domain.treatment.SampleTreatmentReport;
 import org.cbioportal.domain.treatment.usecase.TreatmentCountReportUseCases;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -52,6 +53,7 @@ public class StudyViewService {
   private final ClinicalDataUseCases clinicalDataUseCases;
   private final GenomicDataUseCases genomicDataUseCases;
   private final GenericAssayUseCases genericAssayUseCases;
+  private final CohortMaterializer cohortMaterializer;
 
   private final Cache<String, List<MolecularProfile>> genericAssayProfilesCache =
       Caffeine.newBuilder().expireAfterWrite(Duration.ofSeconds(60)).maximumSize(1).build();
@@ -67,6 +69,33 @@ public class StudyViewService {
       ClinicalDataUseCases clinicalDataUseCases,
       GenomicDataUseCases genomicDataUseCases,
       GenericAssayUseCases genericAssayUseCases) {
+    this(
+        getFilteredSamplesUseCase,
+        alterationCountByGeneUseCases,
+        getClinicalEventTypeCountsUseCase,
+        treatmentCountReportUseCases,
+        getClinicalAttributesForStudiesUseCase,
+        getCaseListDataCountsUseCase,
+        getClinicalAttributesDataTypeMapUseCase,
+        clinicalDataUseCases,
+        genomicDataUseCases,
+        genericAssayUseCases,
+        CohortMaterializer.NOOP);
+  }
+
+  @Autowired
+  public StudyViewService(
+      GetFilteredSamplesUseCase getFilteredSamplesUseCase,
+      AlterationCountByGeneUseCases alterationCountByGeneUseCases,
+      GetClinicalEventTypeCountsUseCase getClinicalEventTypeCountsUseCase,
+      TreatmentCountReportUseCases treatmentCountReportUseCases,
+      GetClinicalAttributesForStudiesUseCase getClinicalAttributesForStudiesUseCase,
+      GetCaseListDataCountsUseCase getCaseListDataCountsUseCase,
+      GetClinicalAttributesDataTypeMapUseCase getClinicalAttributesDataTypeMapUseCase,
+      ClinicalDataUseCases clinicalDataUseCases,
+      GenomicDataUseCases genomicDataUseCases,
+      GenericAssayUseCases genericAssayUseCases,
+      CohortMaterializer cohortMaterializer) {
     this.getFilteredSamplesUseCase = getFilteredSamplesUseCase;
     this.alterationCountByGeneUseCases = alterationCountByGeneUseCases;
     this.getClinicalEventTypeCountsUseCase = getClinicalEventTypeCountsUseCase;
@@ -77,6 +106,8 @@ public class StudyViewService {
     this.clinicalDataUseCases = clinicalDataUseCases;
     this.genomicDataUseCases = genomicDataUseCases;
     this.genericAssayUseCases = genericAssayUseCases;
+    this.cohortMaterializer =
+        cohortMaterializer != null ? cohortMaterializer : CohortMaterializer.NOOP;
   }
 
   public List<Sample> getFilteredSamples(StudyViewFilter studyViewFilter) {
@@ -237,8 +268,13 @@ public class StudyViewService {
         genericAssayProfilesCache.get(
             ASSAY_PROFILES_CACHE_KEY,
             k -> genericAssayUseCases.getGenericAssayProfilesUseCase().execute());
-    return StudyViewFilterFactory.make(
-        studyViewFilter, assayProfiles != null ? assayProfiles : List.of());
+    StudyViewFilterContext context =
+        StudyViewFilterFactory.make(
+            studyViewFilter, assayProfiles != null ? assayProfiles : List.of());
+    return cohortMaterializer
+        .materializeIfEligible(context)
+        .map(context::withMaterializedCohort)
+        .orElse(context);
   }
 
   private static List<ClinicalDataCountItem> groupClinicalDataCounts(
