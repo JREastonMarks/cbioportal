@@ -1,5 +1,6 @@
 package org.cbioportal.domain.genomic.count.usecase;
 
+import java.util.List;
 import java.util.Map;
 import org.cbioportal.domain.genomic.count.repository.GenomicDataRepository;
 import org.cbioportal.domain.studyview.GenomicDataFilter;
@@ -18,5 +19,10 @@ public class GetMutationCountsUseCase {
   public Map<String, Integer> execute(
       StudyViewFilterContext studyViewFilterContext, GenomicDataFilter genomicDataFilter) {
     return repository.getMutationCounts(studyViewFilterContext, genomicDataFilter);
+  }
+
+  public Map<String, Map<String, Integer>> executeBatch(
+      StudyViewFilterContext studyViewFilterContext, List<String> hugoGeneSymbols) {
+    return repository.getMutationCountsByGenes(studyViewFilterContext, hugoGeneSymbols);
   }
 }

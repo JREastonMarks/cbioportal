@@ -249,21 +249,8 @@ class ColumnStorePortalMetadataControllerTest {
 
   @Test
   void fetchClinicalDataBinCountsComputesTukeyFencesAndTailBins() {
-    JdbcClient mockJdbc = mock(JdbcClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-    // Stats: min=20, max=100, q1=25, q3=45, cnt=20 -> upperFence=75 (< max=100, so
-    // hasUpperTail=true)
-    when(mockJdbc
-            .sql(org.mockito.ArgumentMatchers.contains("quantileExact"))
-            .params(any(Map.class))
-            .query(any(org.springframework.jdbc.core.RowMapper.class))
-            .single())
-        .thenReturn(new double[] {20.0, 100.0, 25.0, 35.0, 45.0, 20.0});
-    when(mockJdbc
-            .sql(org.mockito.ArgumentMatchers.contains("multiIf"))
-            .params(any(Map.class))
-            .query(any(org.springframework.jdbc.core.RowMapper.class))
-            .list())
-        .thenReturn(List.of());
+    JdbcClient mockJdbc =
+        mockBatchedStatsJdbc("AGE", new double[] {20.0, 100.0, 25.0, 35.0, 45.0, 20.0}, null);
 
     var binController =
         new ColumnStorePortalMetadataController(
@@ -278,14 +265,25 @@ class ColumnStorePortalMetadataControllerTest {
     assertTrue(resp.getBody().stream().anyMatch(b -> ">".equals(b.get("specialValue"))));
 
     // Also cover zero-count & flat-range branches + lower tail bin
-    when(mockJdbc
-            .sql(org.mockito.ArgumentMatchers.contains("quantileExact"))
-            .params(any(Map.class))
-            .query(any(org.springframework.jdbc.core.RowMapper.class))
-            .single())
-        .thenReturn(new double[] {0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    JdbcClient emptyStatsJdbc =
+        mockBatchedStatsJdbc("AGE", new double[] {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, null);
+    var emptyBinController =
+        new ColumnStorePortalMetadataController(
+            emptyStatsJdbc,
+            cnaRepository,
+            "7.2.6",
+            "m",
+            "a",
+            "a",
+            "v",
+            "v",
+            "m",
+            "m",
+            "e",
+            "u",
+            false);
     assertTrue(
-        binController
+        emptyBinController
             .fetchClinicalDataBinCounts(
                 new ClinicalDataBinCountFilter(List.of(attr), svf), "STATIC")
             .getBody()
@@ -296,19 +294,9 @@ class ColumnStorePortalMetadataControllerTest {
 
   @Test
   void fetchClinicalDataBinCountsSupportsMedianQuartileCustomAndGenerate() {
-    JdbcClient mockJdbc = mock(JdbcClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-    when(mockJdbc
-            .sql(org.mockito.ArgumentMatchers.contains("quantileExact"))
-            .params(any(Map.class))
-            .query(any(org.springframework.jdbc.core.RowMapper.class))
-            .single())
-        .thenReturn(new double[] {10.0, 90.0, 25.0, 40.0, 60.0, 10.0});
-    when(mockJdbc
-            .sql(org.mockito.ArgumentMatchers.contains("CASE"))
-            .params(any(Map.class))
-            .query(any(org.springframework.jdbc.core.RowMapper.class))
-            .list())
-        .thenReturn(List.of());
+    JdbcClient mockJdbc =
+        mockBatchedStatsJdbc(
+            "MUTATION_COUNT", new double[] {10.0, 90.0, 25.0, 40.0, 60.0, 10.0}, null);
 
     var binController =
         new ColumnStorePortalMetadataController(
@@ -415,26 +403,9 @@ class ColumnStorePortalMetadataControllerTest {
 
   @Test
   void fetchClinicalDataBinCountsUsesCohortCacheAndCrossFiltersSingleAttribute() {
-    JdbcClient mockJdbc = mock(JdbcClient.class);
     List<String> executedSqls = new java.util.ArrayList<>();
-    when(mockJdbc.sql(any(String.class)))
-        .thenAnswer(
-            inv -> {
-              String sql = inv.getArgument(0);
-              executedSqls.add(sql);
-              JdbcClient.StatementSpec spec = mock(JdbcClient.StatementSpec.class);
-              JdbcClient.MappedQuerySpec<Object> querySpec = mock(JdbcClient.MappedQuerySpec.class);
-              when(spec.params(any(Map.class))).thenReturn(spec);
-              when(spec.query(any(org.springframework.jdbc.core.RowMapper.class)))
-                  .thenReturn(querySpec);
-              if (sql.contains("quantileExact")) {
-                when(querySpec.single())
-                    .thenReturn(new double[] {30.0, 70.0, 40.0, 50.0, 60.0, 5.0});
-              } else {
-                when(querySpec.list()).thenReturn(List.of());
-              }
-              return spec;
-            });
+    JdbcClient mockJdbc =
+        mockBatchedStatsJdbc("AGE", new double[] {30.0, 70.0, 40.0, 50.0, 60.0, 5.0}, executedSqls);
 
     StudyViewService mockStudyViewService = mock(StudyViewService.class);
     ArgumentCaptor<StudyViewFilter> filterCaptor = ArgumentCaptor.forClass(StudyViewFilter.class);
@@ -512,5 +483,47 @@ class ColumnStorePortalMetadataControllerTest {
                     sql.contains("cohort_cache")
                         && sql.contains("type = 'sample'")
                         && sql.contains("type = 'patient'")));
+  }
+
+  @SuppressWarnings("unchecked")
+  private static JdbcClient mockBatchedStatsJdbc(
+      String attrName, double[] stats, List<String> capturedSqls) {
+    JdbcClient mockJdbc = mock(JdbcClient.class);
+    when(mockJdbc.sql(any(String.class)))
+        .thenAnswer(
+            inv -> {
+              String sql = inv.getArgument(0);
+              if (capturedSqls != null) {
+                capturedSqls.add(sql);
+              }
+              JdbcClient.StatementSpec spec = mock(JdbcClient.StatementSpec.class);
+              when(spec.params(any(Map.class))).thenReturn(spec);
+              when(spec.query(any(org.springframework.jdbc.core.RowMapper.class)))
+                  .thenAnswer(
+                      qInv -> {
+                        org.springframework.jdbc.core.RowMapper<?> mapper = qInv.getArgument(0);
+                        JdbcClient.MappedQuerySpec<Object> querySpec =
+                            mock(JdbcClient.MappedQuerySpec.class);
+                        when(querySpec.list())
+                            .thenAnswer(
+                                lInv -> {
+                                  if (sql.contains("quantileExact")) {
+                                    java.sql.ResultSet rs = mock(java.sql.ResultSet.class);
+                                    when(rs.getString("attribute_name")).thenReturn(attrName);
+                                    when(rs.getDouble("min_val")).thenReturn(stats[0]);
+                                    when(rs.getDouble("max_val")).thenReturn(stats[1]);
+                                    when(rs.getDouble("q1")).thenReturn(stats[2]);
+                                    when(rs.getDouble("q2")).thenReturn(stats[3]);
+                                    when(rs.getDouble("q3")).thenReturn(stats[4]);
+                                    when(rs.getLong("cnt")).thenReturn((long) stats[5]);
+                                    mapper.mapRow(rs, 0);
+                                  }
+                                  return List.of();
+                                });
+                        return querySpec;
+                      });
+              return spec;
+            });
+    return mockJdbc;
   }
 }
