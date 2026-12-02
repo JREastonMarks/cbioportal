@@ -153,3 +153,254 @@ PARTITION BY toStartOfHour(expires_at)
 ORDER BY (cohort_key, sample_unique_id)
 TTL expires_at DELETE
 SETTINGS ttl_only_drop_parts = 1;
+
+## db_schema_version: 3.3.0
+## description: Realign ORDER BY PKs, add precomputed numeric/NA/lowercase derived columns, LowCardinality strings, and Delta/ZSTD codecs
+
+-- 1. Realign copy_number_seg ORDER BY + LowCardinality(chr) + Delta/ZSTD codecs on coordinates
+DROP TABLE IF EXISTS copy_number_seg_v330;
+CREATE TABLE copy_number_seg_v330 (
+    `seg_id` Int64,
+    `cancer_study_id` Int64,
+    `sample_id` Int64,
+    `chr` LowCardinality(String),
+    `start` Int64 CODEC(Delta, ZSTD),
+    `end` Int64 CODEC(Delta, ZSTD),
+    `num_probes` Int64,
+    `segment_mean` Float64
+) ENGINE = MergeTree
+ORDER BY (cancer_study_id, sample_id, chr, start);
+
+INSERT INTO copy_number_seg_v330
+SELECT seg_id, cancer_study_id, sample_id, chr, start, end, num_probes, segment_mean
+FROM copy_number_seg;
+
+EXCHANGE TABLES copy_number_seg AND copy_number_seg_v330;
+DROP TABLE IF EXISTS copy_number_seg_v330;
+
+-- 2. Realign sample_to_gene_panel_derived ORDER BY for study/alteration_type PK pruning
+DROP TABLE IF EXISTS sample_to_gene_panel_derived_v330;
+CREATE TABLE sample_to_gene_panel_derived_v330 (
+    sample_unique_id String,
+    alteration_type LowCardinality(String),
+    gene_panel_id LowCardinality(String),
+    cancer_study_identifier LowCardinality(String),
+    genetic_profile_id LowCardinality(String)
+) ENGINE = MergeTree()
+ORDER BY (cancer_study_identifier, alteration_type, genetic_profile_id, gene_panel_id, sample_unique_id);
+
+INSERT INTO sample_to_gene_panel_derived_v330
+SELECT sample_unique_id, alteration_type, gene_panel_id, cancer_study_identifier, genetic_profile_id
+FROM sample_to_gene_panel_derived;
+
+EXCHANGE TABLES sample_to_gene_panel_derived AND sample_to_gene_panel_derived_v330;
+DROP TABLE IF EXISTS sample_to_gene_panel_derived_v330;
+
+-- 3. Realign genomic_event_derived ORDER BY + LowCardinality + precomputed lowercase filter columns
+DROP TABLE IF EXISTS genomic_event_derived_v330;
+CREATE TABLE genomic_event_derived_v330 (
+    sample_unique_id String,
+    hugo_gene_symbol LowCardinality(String),
+    entrez_gene_id Int32,
+    gene_panel_stable_id LowCardinality(String),
+    cancer_study_identifier LowCardinality(String),
+    genetic_profile_stable_id LowCardinality(String),
+    variant_type LowCardinality(String),
+    mutation_variant String,
+    mutation_type LowCardinality(String),
+    mutation_status LowCardinality(String),
+    mutation_status_lower LowCardinality(String),
+    driver_filter LowCardinality(String),
+    driver_filter_lower LowCardinality(String),
+    driver_filter_annotation String,
+    driver_tiers_filter LowCardinality(String),
+    driver_tiers_filter_lower LowCardinality(String),
+    driver_tiers_filter_annotation String,
+    cna_alteration Nullable(Int8),
+    cna_cytoband LowCardinality(String),
+    sv_event_info String,
+    patient_unique_id String,
+    off_panel Boolean DEFAULT FALSE
+) ENGINE = MergeTree
+ORDER BY (cancer_study_identifier, variant_type, genetic_profile_stable_id, entrez_gene_id, hugo_gene_symbol, sample_unique_id);
+
+INSERT INTO genomic_event_derived_v330
+SELECT
+    sample_unique_id,
+    hugo_gene_symbol,
+    entrez_gene_id,
+    gene_panel_stable_id,
+    cancer_study_identifier,
+    genetic_profile_stable_id,
+    variant_type,
+    mutation_variant,
+    mutation_type,
+    mutation_status,
+    lowerUTF8(mutation_status) AS mutation_status_lower,
+    driver_filter,
+    lowerUTF8(driver_filter) AS driver_filter_lower,
+    driver_filter_annotation,
+    driver_tiers_filter,
+    lowerUTF8(driver_tiers_filter) AS driver_tiers_filter_lower,
+    driver_tiers_filter_annotation,
+    cna_alteration,
+    cna_cytoband,
+    sv_event_info,
+    patient_unique_id,
+    off_panel
+FROM genomic_event_derived;
+
+EXCHANGE TABLES genomic_event_derived AND genomic_event_derived_v330;
+DROP TABLE IF EXISTS genomic_event_derived_v330;
+
+-- 4. Add event_type_lower and realign clinical_event_data_derived ORDER BY
+DROP TABLE IF EXISTS clinical_event_data_derived_v330;
+CREATE TABLE clinical_event_data_derived_v330 (
+    patient_unique_id String,
+    key String,
+    value String,
+    start_date Int32,
+    stop_date Int32 DEFAULT 0,
+    event_type LowCardinality(String),
+    event_type_lower LowCardinality(String),
+    cancer_study_identifier LowCardinality(String)
+) ENGINE = MergeTree
+ORDER BY (cancer_study_identifier, event_type_lower, patient_unique_id);
+
+INSERT INTO clinical_event_data_derived_v330
+SELECT
+    patient_unique_id,
+    key,
+    value,
+    start_date,
+    stop_date,
+    event_type,
+    lowerUTF8(event_type) AS event_type_lower,
+    cancer_study_identifier
+FROM clinical_event_data_derived;
+
+EXCHANGE TABLES clinical_event_data_derived AND clinical_event_data_derived_v330;
+DROP TABLE IF EXISTS clinical_event_data_derived_v330;
+
+-- 5. Add precomputed attribute_value_num and is_na to clinical_data_derived
+DROP TABLE IF EXISTS clinical_data_derived_v330;
+CREATE TABLE clinical_data_derived_v330 (
+    internal_id Int,
+    sample_unique_id String,
+    patient_unique_id String,
+    attribute_name LowCardinality(String),
+    attribute_value String,
+    attribute_value_num Nullable(Float64),
+    is_na UInt8,
+    cancer_study_identifier LowCardinality(String),
+    type LowCardinality(String)
+) ENGINE = MergeTree
+ORDER BY (cancer_study_identifier, type, attribute_name, sample_unique_id);
+
+INSERT INTO clinical_data_derived_v330
+SELECT
+    internal_id,
+    sample_unique_id,
+    patient_unique_id,
+    attribute_name,
+    attribute_value,
+    multiIf(
+        startsWith(attribute_value, '<=') OR startsWith(attribute_value, '>='), toFloat64OrNull(substring(attribute_value, 3)),
+        startsWith(attribute_value, '<'), toFloat64OrNull(substring(attribute_value, 2)) - exp(-10),
+        startsWith(attribute_value, '>'), toFloat64OrNull(substring(attribute_value, 2)) + exp(-10),
+        toFloat64OrNull(attribute_value)
+    ) AS attribute_value_num,
+    toUInt8(attribute_value = '' OR upperUTF8(attribute_value) IN ('NA', 'NAN', 'N/A')) AS is_na,
+    cancer_study_identifier,
+    type
+FROM clinical_data_derived;
+
+EXCHANGE TABLES clinical_data_derived AND clinical_data_derived_v330;
+DROP TABLE IF EXISTS clinical_data_derived_v330;
+
+-- 6. Add LowCardinality(hugo_gene_symbol), alteration_value_num, and is_na to genetic_alteration_derived
+DROP TABLE IF EXISTS genetic_alteration_derived_v330;
+CREATE TABLE genetic_alteration_derived_v330 (
+    sample_unique_id String,
+    cancer_study_identifier LowCardinality(String),
+    hugo_gene_symbol LowCardinality(String),
+    profile_type LowCardinality(String),
+    alteration_value Nullable(String),
+    alteration_value_num Nullable(Float64),
+    is_na UInt8
+) ENGINE = MergeTree()
+ORDER BY (cancer_study_identifier, hugo_gene_symbol, profile_type, sample_unique_id);
+
+INSERT INTO genetic_alteration_derived_v330
+SELECT
+    sample_unique_id,
+    cancer_study_identifier,
+    hugo_gene_symbol,
+    profile_type,
+    alteration_value,
+    multiIf(
+        startsWith(ifNull(alteration_value, ''), '<=') OR startsWith(ifNull(alteration_value, ''), '>='), toFloat64OrNull(substring(ifNull(alteration_value, ''), 3)),
+        startsWith(ifNull(alteration_value, ''), '<'), toFloat64OrNull(substring(ifNull(alteration_value, ''), 2)) - exp(-10),
+        startsWith(ifNull(alteration_value, ''), '>'), toFloat64OrNull(substring(ifNull(alteration_value, ''), 2)) + exp(-10),
+        toFloat64OrNull(ifNull(alteration_value, ''))
+    ) AS alteration_value_num,
+    toUInt8(alteration_value IS NULL OR alteration_value = '' OR upperUTF8(alteration_value) IN ('NA', 'NAN', 'N/A')) AS is_na
+FROM genetic_alteration_derived;
+
+EXCHANGE TABLES genetic_alteration_derived AND genetic_alteration_derived_v330;
+DROP TABLE IF EXISTS genetic_alteration_derived_v330;
+
+-- 7. Convert repetitive string columns on generic_assay_data_derived to LowCardinality(String)
+DROP TABLE IF EXISTS generic_assay_data_derived_v330;
+CREATE TABLE generic_assay_data_derived_v330 (
+    sample_unique_id String,
+    patient_unique_id String,
+    genetic_entity_id String,
+    value String,
+    generic_assay_type LowCardinality(String),
+    profile_stable_id LowCardinality(String),
+    entity_stable_id LowCardinality(String),
+    datatype LowCardinality(String),
+    patient_level NUMERIC,
+    profile_type LowCardinality(String)
+) ENGINE = MergeTree()
+ORDER BY (profile_type, entity_stable_id, patient_unique_id, sample_unique_id);
+
+INSERT INTO generic_assay_data_derived_v330
+SELECT
+    sample_unique_id,
+    patient_unique_id,
+    genetic_entity_id,
+    value,
+    generic_assay_type,
+    profile_stable_id,
+    entity_stable_id,
+    datatype,
+    patient_level,
+    profile_type
+FROM generic_assay_data_derived;
+
+EXCHANGE TABLES generic_assay_data_derived AND generic_assay_data_derived_v330;
+DROP TABLE IF EXISTS generic_assay_data_derived_v330;
+
+-- 8. Apply LowCardinality and Delta/ZSTD codecs in-place on mutation_derived and base annotation_json columns
+ALTER TABLE mutation_derived
+    MODIFY COLUMN molecularProfileId LowCardinality(String),
+    MODIFY COLUMN studyId LowCardinality(String),
+    MODIFY COLUMN mutationStatus LowCardinality(Nullable(String)),
+    MODIFY COLUMN validationStatus LowCardinality(Nullable(String)),
+    MODIFY COLUMN chr LowCardinality(Nullable(String)),
+    MODIFY COLUMN startPosition Nullable(Int64) CODEC(Delta, ZSTD),
+    MODIFY COLUMN endPosition Nullable(Int64) CODEC(Delta, ZSTD),
+    MODIFY COLUMN mutationType LowCardinality(Nullable(String)),
+    MODIFY COLUMN ncbiBuild LowCardinality(Nullable(String)),
+    MODIFY COLUMN variantType LowCardinality(Nullable(String)),
+    MODIFY COLUMN annotationJSON Nullable(String) CODEC(ZSTD),
+    MODIFY COLUMN driverFilter LowCardinality(Nullable(String)),
+    MODIFY COLUMN driverTiersFilter LowCardinality(Nullable(String)),
+    MODIFY COLUMN `GENE.hugoGeneSymbol` LowCardinality(Nullable(String)),
+    MODIFY COLUMN `GENE.type` LowCardinality(Nullable(String));
+
+ALTER TABLE mutation MODIFY COLUMN `annotation_json` Nullable(String) CODEC(ZSTD);
+ALTER TABLE sample_cna_event MODIFY COLUMN `annotation_json` Nullable(String) CODEC(ZSTD);
+ALTER TABLE structural_variant MODIFY COLUMN `annotation_json` Nullable(String) CODEC(ZSTD);

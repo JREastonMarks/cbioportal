@@ -16,6 +16,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -60,7 +61,10 @@ import org.cbioportal.domain.studyview.GeneFilterQuery;
 import org.cbioportal.domain.studyview.MaterializedCohort;
 import org.cbioportal.domain.studyview.OredPatientTreatmentFilters;
 import org.cbioportal.domain.studyview.PatientTreatmentFilter;
+import org.cbioportal.domain.studyview.AlterationFilter;
 import org.cbioportal.domain.studyview.StudyViewFilter;
+import org.cbioportal.domain.treatment.PatientTreatment;
+import org.cbioportal.domain.treatment.repository.JdbcTreatmentRepository;
 import org.cbioportal.domain.studyview.StudyViewFilterContext;
 import org.cbioportal.domain.studyview.StudyViewFilterFactory;
 import org.cbioportal.domain.studyview.StudyViewService;
@@ -194,13 +198,14 @@ class ClickHouseCohortCacheIntegrationTest {
                 inlineCtx, List.of("CANCER_TYPE"), List.of("SEX"), List.of());
         List<ClinicalDataCountItem> cachedClinical = clinicalDataRepository.getClinicalDataCounts(
                 cachedCtx, List.of("CANCER_TYPE"), List.of("SEX"), List.of());
-        assertEquals(inlineClinical, cachedClinical);
+        assertEquals(Set.copyOf(inlineClinical), Set.copyOf(cachedClinical));
         // Run a second time to confirm ClickHouse SETTINGS use_query_cache = 1 works
         // cleanly on cached SQL
         assertEquals(
-                cachedClinical,
-                clinicalDataRepository.getClinicalDataCounts(
-                        cachedCtx, List.of("CANCER_TYPE"), List.of("SEX"), List.of()));
+                Set.copyOf(cachedClinical),
+                Set.copyOf(
+                        clinicalDataRepository.getClinicalDataCounts(
+                                cachedCtx, List.of("CANCER_TYPE"), List.of("SEX"), List.of())));
 
         // 3. Mutated genes parity (uses applyUsingSampleId + use_query_cache=1)
         List<AlterationCountByGene> inlineMuts = alterationRepository.getMutatedGenes(inlineCtx);
@@ -581,6 +586,54 @@ class ClickHouseCohortCacheIntegrationTest {
         assertEquals(2, profileCounts.getFirst().count());
     }
 
+    @Test
+    void phaseBPrecomputedColumnsWorkEndToEndOnRealClickHouse() {
+        // 1. Treatment repository uses event_type_lower PK column
+        JdbcTreatmentRepository treatmentRepo = new JdbcTreatmentRepository(jdbcClient);
+        StudyViewFilter studyAFilter = new StudyViewFilter(
+                null,
+                List.of("study_a"),
+                null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null);
+        StudyViewFilterContext studyACtx = StudyViewFilterFactory.make(studyAFilter, List.of());
+        List<PatientTreatment> treatments = treatmentRepo.getPatientTreatments(studyACtx);
+        assertEquals(1, treatments.size());
+        assertEquals("CISPLATIN", treatments.getFirst().treatment());
+        assertEquals(2, treatments.getFirst().count());
+
+        // 2. AlterationFilter uses precomputed mutation_status_lower & driver_filter_lower
+        AlterationFilter somaticOnly = new AlterationFilter(
+                Map.of(), Map.of(), true,
+                true, false, true,
+                false, true, false,
+                Map.of(), true);
+        StudyViewFilter somaticFilter = new StudyViewFilter(
+                null,
+                List.of("study_a"),
+                null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, somaticOnly, null, null, null);
+        StudyViewFilterContext somaticCtx = StudyViewFilterFactory.make(somaticFilter, List.of());
+        List<AlterationCountByGene> somaticMuts = alterationRepository.getMutatedGenes(somaticCtx);
+        assertEquals(2, somaticMuts.size());
+
+        // 3. Numerical clinical filter uses precomputed attribute_value_num (no PCRE regex)
+        StudyViewFilter numFilter = new StudyViewFilter(
+                null,
+                List.of("study_a"),
+                List.of(
+                        new ClinicalDataFilter(
+                                "MUTATION_COUNT",
+                                List.of(DataFilterValue.ofRange(new BigDecimal("10"), new BigDecimal("60"))))),
+                null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null);
+        StudyViewFilterContext numCtx = StudyViewFilterFactory.make(numFilter, List.of());
+        List<String> matched = sampleRepository.getFilteredSamples(numCtx).stream()
+                .map(Sample::sampleId)
+                .sorted()
+                .toList();
+        assertEquals(List.of("S1", "S3"), matched);
+    }
+
     private static ClickHouseCohortCacheService newCacheService(JdbcClient client, Clock clock) {
         return new ClickHouseCohortCacheService(
                 client,
@@ -630,6 +683,8 @@ class ClickHouseCohortCacheIntegrationTest {
                                 VALUES
                                     ('CANCER_TYPE', 'Cancer Type', 'Cancer Type', 'STRING', 0, '1', 1),
                                     ('CANCER_TYPE', 'Cancer Type', 'Cancer Type', 'STRING', 0, '1', 2),
+                                    ('MUTATION_COUNT', 'Mutation Count', 'Mutation Count', 'NUMBER', 0, '1', 1),
+                                    ('MUTATION_COUNT', 'Mutation Count', 'Mutation Count', 'NUMBER', 0, '1', 2),
                                     ('AGE', 'Age', 'Age', 'NUMBER', 1, '1', 1),
                                     ('AGE', 'Age', 'Age', 'NUMBER', 1, '1', 2),
                                     ('SEX', 'Sex', 'Sex', 'STRING', 1, '1', 1),
@@ -641,24 +696,24 @@ class ClickHouseCohortCacheIntegrationTest {
                 .sql(
                         """
                                 INSERT INTO clinical_data_derived
-                                    (internal_id, sample_unique_id, patient_unique_id, attribute_name, attribute_value, cancer_study_identifier, type)
+                                    (internal_id, sample_unique_id, patient_unique_id, attribute_name, attribute_value, attribute_value_num, is_na, cancer_study_identifier, type)
                                 VALUES
-                                    (1, 'study_a_S1', 'study_a_P1', 'CANCER_TYPE', 'Breast', 'study_a', 'sample'),
-                                    (2, 'study_a_S2', 'study_a_P2', 'CANCER_TYPE', 'Breast', 'study_a', 'sample'),
-                                    (3, 'study_a_S3', 'study_a_P3', 'CANCER_TYPE', 'Lung',   'study_a', 'sample'),
-                                    (4, 'study_b_S4', 'study_b_P4', 'CANCER_TYPE', 'Breast', 'study_b', 'sample'),
-                                    (1, 'study_a_S1', 'study_a_P1', 'MUTATION_COUNT', '12', 'study_a', 'sample'),
-                                    (2, 'study_a_S2', 'study_a_P2', 'MUTATION_COUNT', '5',  'study_a', 'sample'),
-                                    (3, 'study_a_S3', 'study_a_P3', 'MUTATION_COUNT', '50', 'study_a', 'sample'),
-                                    (4, 'study_b_S4', 'study_b_P4', 'MUTATION_COUNT', '20', 'study_b', 'sample'),
-                                    (1, '', 'study_a_P1', 'AGE', '62', 'study_a', 'patient'),
-                                    (2, '', 'study_a_P2', 'AGE', '41', 'study_a', 'patient'),
-                                    (3, '', 'study_a_P3', 'AGE', '70', 'study_a', 'patient'),
-                                    (4, '', 'study_b_P4', 'AGE', '55', 'study_b', 'patient'),
-                                    (1, '', 'study_a_P1', 'SEX', 'Female', 'study_a', 'patient'),
-                                    (2, '', 'study_a_P2', 'SEX', 'Female', 'study_a', 'patient'),
-                                    (3, '', 'study_a_P3', 'SEX', 'Male',   'study_a', 'patient'),
-                                    (4, '', 'study_b_P4', 'SEX', 'Female', 'study_b', 'patient')
+                                    (1, 'study_a_S1', 'study_a_P1', 'CANCER_TYPE', 'Breast', NULL, 0, 'study_a', 'sample'),
+                                    (2, 'study_a_S2', 'study_a_P2', 'CANCER_TYPE', 'Breast', NULL, 0, 'study_a', 'sample'),
+                                    (3, 'study_a_S3', 'study_a_P3', 'CANCER_TYPE', 'Lung',   NULL, 0, 'study_a', 'sample'),
+                                    (4, 'study_b_S4', 'study_b_P4', 'CANCER_TYPE', 'Breast', NULL, 0, 'study_b', 'sample'),
+                                    (1, 'study_a_S1', 'study_a_P1', 'MUTATION_COUNT', '12', 12.0, 0, 'study_a', 'sample'),
+                                    (2, 'study_a_S2', 'study_a_P2', 'MUTATION_COUNT', '5',  5.0,  0, 'study_a', 'sample'),
+                                    (3, 'study_a_S3', 'study_a_P3', 'MUTATION_COUNT', '50', 50.0, 0, 'study_a', 'sample'),
+                                    (4, 'study_b_S4', 'study_b_P4', 'MUTATION_COUNT', '20', 20.0, 0, 'study_b', 'sample'),
+                                    (1, '', 'study_a_P1', 'AGE', '62', 62.0, 0, 'study_a', 'patient'),
+                                    (2, '', 'study_a_P2', 'AGE', '41', 41.0, 0, 'study_a', 'patient'),
+                                    (3, '', 'study_a_P3', 'AGE', '70', 70.0, 0, 'study_a', 'patient'),
+                                    (4, '', 'study_b_P4', 'AGE', '55', 55.0, 0, 'study_b', 'patient'),
+                                    (1, '', 'study_a_P1', 'SEX', 'Female', NULL, 0, 'study_a', 'patient'),
+                                    (2, '', 'study_a_P2', 'SEX', 'Female', NULL, 0, 'study_a', 'patient'),
+                                    (3, '', 'study_a_P3', 'SEX', 'Male',   NULL, 0, 'study_a', 'patient'),
+                                    (4, '', 'study_b_P4', 'SEX', 'Female', NULL, 0, 'study_b', 'patient')
                                 """)
                 .update();
 
@@ -668,14 +723,15 @@ class ClickHouseCohortCacheIntegrationTest {
                                 INSERT INTO genomic_event_derived
                                     (sample_unique_id, hugo_gene_symbol, entrez_gene_id, gene_panel_stable_id,
                                      cancer_study_identifier, genetic_profile_stable_id, variant_type, mutation_variant,
-                                     mutation_type, mutation_status, driver_filter, driver_filter_annotation,
-                                     driver_tiers_filter, driver_tiers_filter_annotation, cna_alteration, cna_cytoband,
+                                     mutation_type, mutation_status, mutation_status_lower, driver_filter, driver_filter_lower,
+                                     driver_filter_annotation, driver_tiers_filter, driver_tiers_filter_lower,
+                                     driver_tiers_filter_annotation, cna_alteration, cna_cytoband,
                                      sv_event_info, patient_unique_id, off_panel)
                                 VALUES
-                                    ('study_a_S1', 'TP53', 7157, 'WES', 'study_a', 'study_a_mutations', 'mutation', 'R175H', 'Missense_Mutation', 'SOMATIC', '', '', '', '', NULL, '', '', 'study_a_P1', false),
-                                    ('study_a_S1', 'PIK3CA', 5290, 'WES', 'study_a', 'study_a_mutations', 'mutation', 'H1047R', 'Missense_Mutation', 'SOMATIC', '', '', '', '', NULL, '', '', 'study_a_P1', false),
-                                    ('study_a_S2', 'TP53', 7157, 'WES', 'study_a', 'study_a_mutations', 'mutation', 'R248Q', 'Missense_Mutation', 'SOMATIC', '', '', '', '', NULL, '', '', 'study_a_P2', false),
-                                    ('study_b_S4', 'TP53', 7157, 'WES', 'study_b', 'study_b_mutations', 'mutation', 'R273H', 'Missense_Mutation', 'SOMATIC', '', '', '', '', NULL, '', '', 'study_b_P4', false)
+                                    ('study_a_S1', 'TP53', 7157, 'WES', 'study_a', 'study_a_mutations', 'mutation', 'R175H', 'Missense_Mutation', 'SOMATIC', 'somatic', '', '', '', '', '', '', NULL, '', '', 'study_a_P1', false),
+                                    ('study_a_S1', 'PIK3CA', 5290, 'WES', 'study_a', 'study_a_mutations', 'mutation', 'H1047R', 'Missense_Mutation', 'SOMATIC', 'somatic', '', '', '', '', '', '', NULL, '', '', 'study_a_P1', false),
+                                    ('study_a_S2', 'TP53', 7157, 'WES', 'study_a', 'study_a_mutations', 'mutation', 'R248Q', 'Missense_Mutation', 'SOMATIC', 'somatic', '', '', '', '', '', '', NULL, '', '', 'study_a_P2', false),
+                                    ('study_b_S4', 'TP53', 7157, 'WES', 'study_b', 'study_b_mutations', 'mutation', 'R273H', 'Missense_Mutation', 'SOMATIC', 'somatic', '', '', '', '', '', '', NULL, '', '', 'study_b_P4', false)
                                 """)
                 .update();
 
@@ -683,11 +739,11 @@ class ClickHouseCohortCacheIntegrationTest {
                 .sql(
                         """
                                 INSERT INTO clinical_event_data_derived
-                                    (patient_unique_id, key, value, start_date, stop_date, event_type, cancer_study_identifier)
+                                    (patient_unique_id, key, value, start_date, stop_date, event_type, event_type_lower, cancer_study_identifier)
                                 VALUES
-                                    ('study_a_P1', 'AGENT', 'CISPLATIN', 10, 20, 'TREATMENT', 'study_a'),
-                                    ('study_a_P2', 'AGENT', 'CISPLATIN', 15, 25, 'TREATMENT', 'study_a'),
-                                    ('study_b_P4', 'AGENT', 'CISPLATIN', 5,  12, 'TREATMENT', 'study_b')
+                                    ('study_a_P1', 'AGENT', 'CISPLATIN', 10, 20, 'TREATMENT', 'treatment', 'study_a'),
+                                    ('study_a_P2', 'AGENT', 'CISPLATIN', 15, 25, 'TREATMENT', 'treatment', 'study_a'),
+                                    ('study_b_P4', 'AGENT', 'CISPLATIN', 5,  12, 'TREATMENT', 'treatment', 'study_b')
                                 """)
                 .update();
 

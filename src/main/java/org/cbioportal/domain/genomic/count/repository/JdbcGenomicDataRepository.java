@@ -124,18 +124,15 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
 
     String sampleCohortSubquery =
         StudyViewFilterSqlBuilder.buildSampleUniqueIdsSubquery(studyViewFilterContext, params);
-    String normValue = StudyViewFilterSqlBuilder.normalizeAttributeValueSql("alteration_value");
 
     String sql =
         "WITH genomic_numerical_query AS ("
             + "SELECT concat(hugo_gene_symbol, profile_type) AS attributeId, "
-            + normValue
-            + " AS value, "
+            + "alteration_value AS value, "
             + "cast(count(alteration_value) AS Int32) AS count "
             + "FROM genetic_alteration_derived WHERE "
             + studyScope
-            + normValue
-            + " != 'NA' AND profile_type = :gd_profileType "
+            + "is_na = 0 AND profile_type = :gd_profileType "
             + "AND sample_unique_id IN ("
             + sampleCohortSubquery
             + ") AND hugo_gene_symbol IN (:gd_hugoSymbols) "
@@ -174,7 +171,6 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
 
     String sampleCohortSubquery =
         StudyViewFilterSqlBuilder.buildSampleUniqueIdsSubquery(studyViewFilterContext, params);
-    String normValue = StudyViewFilterSqlBuilder.normalizeAttributeValueSql("alteration_value");
 
     String sql =
         "WITH cna_count_query AS ("
@@ -186,8 +182,7 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
             + "cast(count(*) AS Int32) AS count "
             + "FROM genetic_alteration_derived WHERE "
             + studyScope
-            + normValue
-            + " != 'NA' AND profile_type = :gd_profileType "
+            + "is_na = 0 AND profile_type = :gd_profileType "
             + "AND sample_unique_id IN ("
             + sampleCohortSubquery
             + ") AND hugo_gene_symbol IN (:gd_hugoSymbols) "

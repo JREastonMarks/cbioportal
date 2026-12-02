@@ -471,11 +471,11 @@ public class ColumnStorePortalMetadataController {
               + " quantileExact(0.75)(v) AS q3,"
               + " count() AS cnt"
               + " FROM ("
-              + " SELECT attribute_name, toFloat64OrNull(attribute_value) AS v"
+              + " SELECT attribute_name, attribute_value_num AS v"
               + " FROM clinical_data_derived"
               + " WHERE cancer_study_identifier IN (:studyIds)"
               + " AND attribute_name IN (:attrIds)"
-              + " AND toFloat64OrNull(attribute_value) IS NOT NULL"
+              + " AND attribute_value_num IS NOT NULL"
               + cohortClause
               + " )"
               + " GROUP BY attribute_name";
@@ -625,11 +625,11 @@ public class ColumnStorePortalMetadataController {
               + " ) AS bin_idx,"
               + " count() AS cnt"
               + " FROM ("
-              + " SELECT toFloat64OrNull(attribute_value) AS v"
+              + " SELECT attribute_value_num AS v"
               + " FROM clinical_data_derived"
               + " WHERE cancer_study_identifier IN (:studyIds)"
               + " AND attribute_name = :attrId"
-              + " AND toFloat64OrNull(attribute_value) IS NOT NULL"
+              + " AND attribute_value_num IS NOT NULL"
               + binCohortClause
               + " )"
               + " GROUP BY bin_idx"
@@ -739,11 +739,11 @@ public class ColumnStorePortalMetadataController {
         "SELECT "
             + caseExpr
             + " AS bin_idx, COUNT(*) AS cnt FROM ("
-            + " SELECT toFloat64OrNull(attribute_value) AS v"
+            + " SELECT attribute_value_num AS v"
             + " FROM clinical_data_derived"
             + " WHERE cancer_study_identifier IN (:studyIds)"
             + " AND attribute_name = :attrId"
-            + " AND toFloat64OrNull(attribute_value) IS NOT NULL"
+            + " AND attribute_value_num IS NOT NULL"
             + cohortClause
             + ") t GROUP BY bin_idx ORDER BY bin_idx ASC";
 

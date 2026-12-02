@@ -64,7 +64,7 @@ public class JdbcTreatmentRepository implements TreatmentRepository {
         "SELECT value AS treatment, cast(count(DISTINCT patient_unique_id) AS Int32) AS count "
             + "FROM clinical_event_data_derived WHERE "
             + studyScope
-            + "lower(event_type) = 'treatment' AND key = 'AGENT' AND "
+            + "event_type_lower = 'treatment' AND key = 'AGENT' AND "
             + patientFilter
             + " GROUP BY value SETTINGS use_query_cache = 1";
     return jdbcClient.sql(sql).params(params).query(PATIENT_TREATMENT_ROW_MAPPER).list();
@@ -83,7 +83,7 @@ public class JdbcTreatmentRepository implements TreatmentRepository {
             + "WHERE patient_unique_id IN ("
             + "SELECT patient_unique_id FROM clinical_event_data_derived WHERE "
             + studyScope
-            + "lower(event_type) = 'treatment' AND key = 'AGENT' AND "
+            + "event_type_lower = 'treatment' AND key = 'AGENT' AND "
             + patientFilter
             + ") SETTINGS use_query_cache = 1";
     return jdbcClient.sql(sql).params(params).query((rs, rowNum) -> rs.getInt(1)).single();
@@ -110,13 +110,13 @@ public class JdbcTreatmentRepository implements TreatmentRepository {
             + "min(ced.start_date) AS time_taken, ced.cancer_study_identifier AS cancer_study_identifier "
             + "FROM clinical_event_data_derived AS ced WHERE "
             + studyScope
-            + "(event_type ILIKE 'Sample Acquisition' OR event_type ILIKE 'SPECIMEN') AND key = 'SAMPLE_ID' "
+            + "event_type_lower IN ('sample acquisition', 'specimen') AND key = 'SAMPLE_ID' "
             + "GROUP BY patient_unique_id, ced.value, cancer_study_identifier"
             + "), treatments AS ("
             + "SELECT patient_unique_id, value AS treatment, argMin(start_date, start_date) AS treatment_time_taken "
             + "FROM clinical_event_data_derived WHERE "
             + studyScope
-            + "lower(event_type) = 'treatment' AND key = 'AGENT' GROUP BY patient_unique_id, value"
+            + "event_type_lower = 'treatment' AND key = 'AGENT' GROUP BY patient_unique_id, value"
             + ") SELECT treatments.treatment AS treatment, "
             + "cast(countIf(ced.sample_id, ced.time_taken <= treatments.treatment_time_taken) AS Int32) AS preSampleCount, "
             + "cast(countIf(ced.sample_id, ced.time_taken > treatments.treatment_time_taken) AS Int32) AS postSampleCount"
@@ -146,14 +146,14 @@ public class JdbcTreatmentRepository implements TreatmentRepository {
         "SELECT cast(count(DISTINCT ced.value) AS Int32) "
             + "FROM clinical_event_data_derived AS ced WHERE "
             + studyScope
-            + "(event_type ILIKE 'Sample Acquisition' OR event_type ILIKE 'SPECIMEN') "
+            + "event_type_lower IN ('sample acquisition', 'specimen') "
             + "AND key = 'SAMPLE_ID' "
             + "AND concat(ced.cancer_study_identifier, '_', ced.value) IN ("
             + sampleCohortSubquery
             + ") AND patient_unique_id IN ("
             + "SELECT patient_unique_id FROM clinical_event_data_derived WHERE "
             + studyScope
-            + "lower(event_type) = 'treatment' AND key = 'AGENT' "
+            + "event_type_lower = 'treatment' AND key = 'AGENT' "
             + "AND patient_unique_id IN (SELECT patient_unique_id FROM sample_derived WHERE sample_unique_id IN ("
             + sampleCohortSubquery
             + "))) SETTINGS use_query_cache = 1";

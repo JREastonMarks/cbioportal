@@ -120,15 +120,17 @@ class ColumnStorePortalMetadataControllerTest {
             CREATE TABLE clinical_data_derived (
               cancer_study_identifier VARCHAR(64),
               attribute_name VARCHAR(64),
-              attribute_value VARCHAR(64)
+              attribute_value VARCHAR(64),
+              attribute_value_num DOUBLE,
+              is_na INT
             )
             """)
         .update();
     jdbcClient
-        .sql("INSERT INTO clinical_data_derived VALUES ('lgg_ucsf_2014', 'AGE', '28')")
+        .sql("INSERT INTO clinical_data_derived VALUES ('lgg_ucsf_2014', 'AGE', '28', 28.0, 0)")
         .update();
     jdbcClient
-        .sql("INSERT INTO clinical_data_derived VALUES ('lgg_ucsf_2014', 'AGE', '42')")
+        .sql("INSERT INTO clinical_data_derived VALUES ('lgg_ucsf_2014', 'AGE', '42', 42.0, 0)")
         .update();
 
     jdbcClient

@@ -168,9 +168,12 @@ SELECT concat(cs.cancer_study_identifier, '_', sample.stable_id) AS sample_uniqu
        me.protein_change                                         AS mutation_variant,
        me.mutation_type                                          AS mutation_type,
        mutation.mutation_status                                  AS mutation_status,
+       lowerUTF8(ifNull(mutation.mutation_status, ''))           AS mutation_status_lower,
        ada.driver_filter                                         AS driver_filter,
+       lowerUTF8(ifNull(ada.driver_filter, ''))                  AS driver_filter_lower,
        ada.driver_filter_annotation                              AS driver_filter_annotation,
        ada.driver_tiers_filter                                   AS driver_tiers_filter,
+       lowerUTF8(ifNull(ada.driver_tiers_filter, ''))            AS driver_tiers_filter_lower,
        ada.driver_tiers_filter_annotation                        AS driver_tiers_filter_annotation,
        NULL                                                      AS cna_alteration,
        ''                                                        AS cna_cytoband,
@@ -204,9 +207,12 @@ SELECT concat(cs.cancer_study_identifier, '_', sample.stable_id) AS sample_uniqu
        'NA'                                                      AS mutation_variant,
        'NA'                                                      AS mutation_type,
        'NA'                                                      AS mutation_status,
+       'na'                                                      AS mutation_status_lower,
        ada.driver_filter                                         AS driver_filter,
+       lowerUTF8(ifNull(ada.driver_filter, ''))                  AS driver_filter_lower,
        ada.driver_filter_annotation                              AS driver_filter_annotation,
        ada.driver_tiers_filter                                   AS driver_tiers_filter,
+       lowerUTF8(ifNull(ada.driver_tiers_filter, ''))            AS driver_tiers_filter_lower,
        ada.driver_tiers_filter_annotation                        AS driver_tiers_filter_annotation,
        ce.alteration                                             AS cna_alteration,
        rgg.cytoband                                              AS cna_cytoband,
@@ -240,9 +246,12 @@ SELECT concat(cs.cancer_study_identifier, '_', s.stable_id) AS sample_unique_id,
        'NA'                                                 AS mutation_variant,
        'NA'                                                 AS mutation_type,
        sv.sv_status                                         AS mutation_status,
+       lowerUTF8(ifNull(sv.sv_status, ''))                  AS mutation_status_lower,
        ada.driver_filter                                    AS driver_filter,
+       lowerUTF8(ifNull(ada.driver_filter, ''))             AS driver_filter_lower,
        ada.driver_filter_annotation                         AS driver_filter_annotation,
        ada.driver_tiers_filter                              AS driver_tiers_filter,
+       lowerUTF8(ifNull(ada.driver_tiers_filter, ''))       AS driver_tiers_filter_lower,
        ada.driver_tiers_filter_annotation                   AS driver_tiers_filter_annotation,
        NULL                                                 AS cna_alteration,
        ''                                                   AS cna_cytoband,
@@ -274,9 +283,12 @@ SELECT concat(cs.cancer_study_identifier, '_', s.stable_id) AS sample_unique_id,
        'NA'                                                 AS mutation_variant,
        'NA'                                                 AS mutation_type,
        sv.sv_status                                         AS mutation_status,
+       lowerUTF8(ifNull(sv.sv_status, ''))                  AS mutation_status_lower,
        ada.driver_filter                                    AS driver_filter,
+       lowerUTF8(ifNull(ada.driver_filter, ''))             AS driver_filter_lower,
        ada.driver_filter_annotation                         AS driver_filter_annotation,
        ada.driver_tiers_filter                              AS driver_tiers_filter,
+       lowerUTF8(ifNull(ada.driver_tiers_filter, ''))       AS driver_tiers_filter_lower,
        ada.driver_tiers_filter_annotation                   AS driver_tiers_filter_annotation,
        NULL                                                 AS cna_alteration,
        ''                                                   AS cna_cytoband,
@@ -308,6 +320,13 @@ SELECT sm.internal_id             AS internal_id,
        sm.patient_unique_id       AS patient_unique_id,
        cam.attr_id                AS attribute_name,
        ifNull(csamp.attr_value, '')          AS attribute_value,
+       multiIf(
+           startsWith(ifNull(csamp.attr_value, ''), '<=') OR startsWith(ifNull(csamp.attr_value, ''), '>='), toFloat64OrNull(substring(ifNull(csamp.attr_value, ''), 3)),
+           startsWith(ifNull(csamp.attr_value, ''), '<'), toFloat64OrNull(substring(ifNull(csamp.attr_value, ''), 2)) - exp(-10),
+           startsWith(ifNull(csamp.attr_value, ''), '>'), toFloat64OrNull(substring(ifNull(csamp.attr_value, ''), 2)) + exp(-10),
+           toFloat64OrNull(ifNull(csamp.attr_value, ''))
+       )                          AS attribute_value_num,
+       toUInt8(ifNull(csamp.attr_value, '') = '' OR upperUTF8(ifNull(csamp.attr_value, '')) IN ('NA', 'NAN', 'N/A')) AS is_na,
        cs.cancer_study_identifier AS cancer_study_identifier,
        'sample'                   AS type
 FROM sample_derived_temp AS sm
@@ -326,6 +345,13 @@ SELECT p.internal_id                                        AS internal_id,
        concat(cs.cancer_study_identifier, '_', p.stable_id) AS patient_unique_id,
        cam.attr_id                                          AS attribute_name,
        ifNull(clinpat.attr_value, '')                       AS attribute_value,
+       multiIf(
+           startsWith(ifNull(clinpat.attr_value, ''), '<=') OR startsWith(ifNull(clinpat.attr_value, ''), '>='), toFloat64OrNull(substring(ifNull(clinpat.attr_value, ''), 3)),
+           startsWith(ifNull(clinpat.attr_value, ''), '<'), toFloat64OrNull(substring(ifNull(clinpat.attr_value, ''), 2)) - exp(-10),
+           startsWith(ifNull(clinpat.attr_value, ''), '>'), toFloat64OrNull(substring(ifNull(clinpat.attr_value, ''), 2)) + exp(-10),
+           toFloat64OrNull(ifNull(clinpat.attr_value, ''))
+       )                                                    AS attribute_value_num,
+       toUInt8(ifNull(clinpat.attr_value, '') = '' OR upperUTF8(ifNull(clinpat.attr_value, '')) IN ('NA', 'NAN', 'N/A')) AS is_na,
        cs.cancer_study_identifier                           AS cancer_study_identifier,
        'patient'                                            AS type
 FROM patient AS p
@@ -362,6 +388,7 @@ SELECT
     ce.start_date AS start_date,
     ifNull(ce.stop_date, 0) AS stop_date,
     ce.event_type AS event_type,
+    lowerUTF8(ce.event_type) AS event_type_lower,
     cs.cancer_study_identifier
 FROM clinical_event_data ced
     RIGHT JOIN clinical_event ce ON ced.clinical_event_id = ce.clinical_event_id
@@ -376,7 +403,14 @@ SELECT
     cancer_study_identifier,
     hugo_gene_symbol,
     replaceOne(stable_id, concat(sd.cancer_study_identifier, '_'), '') as profile_type,
-    alteration_value
+    alteration_value,
+    multiIf(
+        startsWith(ifNull(alteration_value, ''), '<=') OR startsWith(ifNull(alteration_value, ''), '>='), toFloat64OrNull(substring(ifNull(alteration_value, ''), 3)),
+        startsWith(ifNull(alteration_value, ''), '<'), toFloat64OrNull(substring(ifNull(alteration_value, ''), 2)) - exp(-10),
+        startsWith(ifNull(alteration_value, ''), '>'), toFloat64OrNull(substring(ifNull(alteration_value, ''), 2)) + exp(-10),
+        toFloat64OrNull(ifNull(alteration_value, ''))
+    ) AS alteration_value_num,
+    toUInt8(alteration_value IS NULL OR alteration_value = '' OR upperUTF8(alteration_value) IN ('NA', 'NAN', 'N/A')) AS is_na
 FROM
     (SELECT
          sample_id,

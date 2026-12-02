@@ -64,7 +64,7 @@ class ColumnStoreTreatmentControllerTest {
     assertEquals(1, h2Controller.fetchSampleTreatments(null).getBody().size());
 
     h2.sql(
-            "CREATE TABLE clinical_event_data_derived (cancer_study_identifier VARCHAR(64), event_type VARCHAR(64), key VARCHAR(64))")
+            "CREATE TABLE clinical_event_data_derived (cancer_study_identifier VARCHAR(64), event_type VARCHAR(64), event_type_lower VARCHAR(64), key VARCHAR(64))")
         .update();
     assertEquals(
         200,

@@ -59,6 +59,7 @@ class ColumnStoreRestContractMockMvcTest {
                                 CREATE TABLE clinical_event_data_derived (
                                   cancer_study_identifier VARCHAR(64),
                                   event_type VARCHAR(64),
+                                  event_type_lower VARCHAR(64),
                                   key VARCHAR(64),
                                   `value` VARCHAR(64)
                                 )
@@ -66,7 +67,7 @@ class ColumnStoreRestContractMockMvcTest {
         .update();
     jdbcClient
         .sql(
-            "INSERT INTO clinical_event_data_derived VALUES ('lgg_ucsf_2014', 'TREATMENT', 'AGENT', 'TMZ')")
+            "INSERT INTO clinical_event_data_derived VALUES ('lgg_ucsf_2014', 'TREATMENT', 'treatment', 'AGENT', 'TMZ')")
         .update();
 
     jdbcClient
@@ -76,6 +77,8 @@ class ColumnStoreRestContractMockMvcTest {
                                   cancer_study_identifier VARCHAR(64),
                                   attribute_name VARCHAR(64),
                                   attribute_value VARCHAR(64),
+                                  attribute_value_num DOUBLE,
+                                  is_na INT,
                                   type VARCHAR(32),
                                   sample_unique_id VARCHAR(64),
                                   patient_unique_id VARCHAR(64)
@@ -84,11 +87,11 @@ class ColumnStoreRestContractMockMvcTest {
         .update();
     jdbcClient
         .sql(
-            "INSERT INTO clinical_data_derived VALUES ('lgg_ucsf_2014', 'AGE', '28', 'PATIENT', 'P01_Pri', 'P01')")
+            "INSERT INTO clinical_data_derived VALUES ('lgg_ucsf_2014', 'AGE', '28', 28.0, 0, 'PATIENT', 'P01_Pri', 'P01')")
         .update();
     jdbcClient
         .sql(
-            "INSERT INTO clinical_data_derived VALUES ('lgg_ucsf_2014', 'AGE', '42', 'PATIENT', 'P02_Pri', 'P02')")
+            "INSERT INTO clinical_data_derived VALUES ('lgg_ucsf_2014', 'AGE', '42', 42.0, 0, 'PATIENT', 'P02_Pri', 'P02')")
         .update();
 
     ColumnStoreTreatmentController treatmentController =
