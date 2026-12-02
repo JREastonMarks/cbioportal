@@ -1,10 +1,13 @@
 package org.cbioportal.domain.assay.repository;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.cbioportal.domain.assay.GenericAssayDataCount;
 import org.cbioportal.domain.assay.GenericAssayDataCountItem;
 import org.cbioportal.domain.assay.GenericAssayMeta;
@@ -22,6 +25,17 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public class JdbcGenericAssayRepository implements GenericAssayRepository {
+
+  private static int parseSortOrder(String raw) {
+    if (raw == null || raw.isBlank()) {
+      return 0;
+    }
+    try {
+      return Integer.parseInt(raw.trim());
+    } catch (NumberFormatException e) {
+      return 0;
+    }
+  }
 
   private static Map<String, String> extractStringMap(Object rawColumnValue) {
     if (rawColumnValue instanceof Map<?, ?> rawMap && !rawMap.isEmpty()) {
@@ -53,7 +67,7 @@ public class JdbcGenericAssayRepository implements GenericAssayRepository {
             rs.getString(8), // 8: description
             rs.getBoolean(9), // 9: show_profile_in_analysis_tab
             pivotThreshold,
-            rs.getInt(11), // 11: sort_order
+            parseSortOrder(rs.getString(11)), // 11: sort_order
             rs.getString(12), // 12: generic_assay_type
             rs.getBoolean(13), // 13: patient_level
             null);
@@ -138,9 +152,38 @@ public class JdbcGenericAssayRepository implements GenericAssayRepository {
     return jdbcClient.sql(sql).query(PROFILE_SUMMARY_ROW_MAPPER).list();
   }
 
+  private final Cache<String, List<MolecularProfile>> profilesByStudyAndTypeCache =
+      Caffeine.newBuilder().maximumSize(512).expireAfterWrite(5, TimeUnit.MINUTES).build();
+
   @Override
   public List<MolecularProfile> getFilteredMolecularProfilesByAlterationType(
       StudyViewFilterContext studyViewFilterContext, String alterationType) {
+    List<String> studyIds = studyViewFilterContext.effectiveStudyIds();
+    if (studyIds.size() == 1
+        && !studyViewFilterContext.hasNonStudyCohortFilters()
+        && studyViewFilterContext.filteredSampleCompositeKeys().isEmpty()) {
+      String studyId = studyIds.getFirst();
+      String cacheKey = studyId + "|" + alterationType;
+      return profilesByStudyAndTypeCache.get(
+          cacheKey,
+          k -> {
+            String sql =
+                "SELECT gp.stable_id, gp.datatype, cancer_study.cancer_study_identifier "
+                    + "FROM genetic_profile AS gp "
+                    + "INNER JOIN cancer_study ON gp.cancer_study_id = cancer_study.cancer_study_id "
+                    + "WHERE gp.genetic_alteration_type = :alterationType "
+                    + "AND gp.datatype != 'CONTINUOUS' "
+                    + "AND cancer_study.cancer_study_identifier = :studyId "
+                    + "SETTINGS use_query_cache = 1";
+            return jdbcClient
+                .sql(sql)
+                .param("alterationType", alterationType)
+                .param("studyId", studyId)
+                .query(FILTERED_PROFILE_ROW_MAPPER)
+                .list();
+          });
+    }
+
     Map<String, Object> params = new LinkedHashMap<>();
     params.put("alterationType", alterationType);
     String sampleFilter =

@@ -109,7 +109,10 @@ public class ColumnStoreGenericAssayController {
             pageSize,
             pageNumber);
     return JsonStreamingResponseUtil.streamCollection(
-        objectMapper, GenericAssayMetaMapper.INSTANCE.toDTOs(result), headers);
+        objectMapper,
+        GenericAssayMetaDTO.class,
+        GenericAssayMetaMapper.INSTANCE.toDTOs(result),
+        headers);
   }
 
   @RequestMapping(
@@ -129,7 +132,10 @@ public class ColumnStoreGenericAssayController {
     List<GenericAssayMeta> result =
         getGenericAssayMetaUseCase.execute(null, List.of(molecularProfileId), projection);
     return JsonStreamingResponseUtil.streamCollection(
-        objectMapper, GenericAssayMetaMapper.INSTANCE.toDTOs(result), null);
+        objectMapper,
+        GenericAssayMetaDTO.class,
+        GenericAssayMetaMapper.INSTANCE.toDTOs(result),
+        null);
   }
 
   @RequestMapping(
@@ -149,7 +155,10 @@ public class ColumnStoreGenericAssayController {
     List<GenericAssayMeta> result =
         getGenericAssayMetaUseCase.execute(List.of(genericAssayStableId), null, projection);
     return JsonStreamingResponseUtil.streamCollection(
-        objectMapper, GenericAssayMetaMapper.INSTANCE.toDTOs(result), null);
+        objectMapper,
+        GenericAssayMetaDTO.class,
+        GenericAssayMetaMapper.INSTANCE.toDTOs(result),
+        null);
   }
 
   public record GenericAssayDataFilter(

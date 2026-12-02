@@ -6,8 +6,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.cbioportal.application.rest.mapper.DiscreteCopyNumberDataMapper;
-import org.cbioportal.application.rest.mapper.MutationMapper;
+import org.cbioportal.application.rest.response.DiscreteCopyNumberDataDTO;
 import org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil;
+import org.cbioportal.application.rest.streaming.MutationJsonWriter;
 import org.cbioportal.domain.common.CountMeta;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
@@ -255,35 +256,52 @@ public class ColumnStoreMolecularProfileAndMutationController {
       @RequestParam(required = false) String sortBy,
       @RequestParam(defaultValue = "ASC") String direction) {
 
-    List<String> sampleIds = null;
-    if (filter != null && filter.sampleIds() != null && !filter.sampleIds().isEmpty()) {
-      sampleIds = filter.sampleIds();
-    } else if (filter != null
-        && filter.sampleListId() != null
-        && !filter.sampleListId().isBlank()) {
-      String sql =
-          """
-          SELECT s.stable_id
-          FROM sample_list sl
-          INNER JOIN sample_list_list sll ON sl.list_id = sll.list_id
-          INNER JOIN sample s ON sll.sample_id = s.internal_id
-          WHERE sl.stable_id = :id
-          """;
-      sampleIds = jdbcClient.sql(sql).param("id", filter.sampleListId()).query(String.class).list();
+    List<Integer> entrezGeneIds = filter != null ? filter.entrezGeneIds() : null;
+    boolean hasExplicitSamples =
+        filter != null && filter.sampleIds() != null && !filter.sampleIds().isEmpty();
+    boolean hasSampleList =
+        !hasExplicitSamples
+            && filter != null
+            && filter.sampleListId() != null
+            && !filter.sampleListId().isBlank();
+
+    if (hasSampleList) {
+      String sampleListId = filter.sampleListId();
+      if (projection == ProjectionType.META) {
+        HttpHeaders responseHeaders = new HttpHeaders();
+        MutationMeta meta =
+            mutationUseCases
+                .fetchMetaMutationsUseCase()
+                .executeBySampleListId(molecularProfileId, sampleListId, entrezGeneIds);
+        responseHeaders.add(
+            JsonStreamingResponseUtil.TOTAL_COUNT_HEADER, String.valueOf(meta.totalCount()));
+        responseHeaders.add(
+            JsonStreamingResponseUtil.SAMPLE_COUNT_HEADER, String.valueOf(meta.sampleCount()));
+        return new ResponseEntity<>(responseHeaders, HttpStatus.OK);
+      }
+
+      MutationQueryOptions options =
+          new MutationQueryOptions(projection, pageSize, pageNumber, sortBy, direction, false);
+      return JsonStreamingResponseUtil.streamArrayWithWriter(
+          objectMapper,
+          () ->
+              mutationUseCases
+                  .fetchAllMutationsInProfileUseCase()
+                  .streamBySampleListId(molecularProfileId, sampleListId, entrezGeneIds, options),
+          MutationJsonWriter::write,
+          null);
     }
 
     List<SampleMolecularIdentifier> smis =
-        sampleIds != null
-            ? sampleIds.stream()
+        hasExplicitSamples
+            ? filter.sampleIds().stream()
                 .map(sid -> new SampleMolecularIdentifier(molecularProfileId, sid))
                 .toList()
             : null;
 
     MutationMultipleStudyFilter multiFilter =
         new MutationMultipleStudyFilter(
-            smis,
-            smis == null ? List.of(molecularProfileId) : null,
-            filter != null ? filter.entrezGeneIds() : null);
+            smis, smis == null ? List.of(molecularProfileId) : null, entrezGeneIds);
 
     if (projection == ProjectionType.META) {
       HttpHeaders responseHeaders = new HttpHeaders();
@@ -298,10 +316,10 @@ public class ColumnStoreMolecularProfileAndMutationController {
     MutationQueryOptions options =
         new MutationQueryOptions(projection, pageSize, pageNumber, sortBy, direction, false);
 
-    return JsonStreamingResponseUtil.streamArray(
+    return JsonStreamingResponseUtil.streamArrayWithWriter(
         objectMapper,
         () -> mutationUseCases.fetchAllMutationsInProfileUseCase().stream(multiFilter, options),
-        MutationMapper.INSTANCE::toMutationDTO,
+        MutationJsonWriter::write,
         null);
   }
 
@@ -402,6 +420,7 @@ public class ColumnStoreMolecularProfileAndMutationController {
 
     return JsonStreamingResponseUtil.streamArray(
         objectMapper,
+        DiscreteCopyNumberDataDTO.class,
         () ->
             useSampleList
                 ? cnaRepository.streamDiscreteCopyNumbersBySampleListId(

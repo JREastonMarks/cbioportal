@@ -83,6 +83,7 @@ public class ColumnStoreClinicalDataController {
 
     return JsonStreamingResponseUtil.streamArray(
         objectMapper,
+        ClinicalDataDTO.class,
         () ->
             fetchClinicalDataUseCase.stream(
                 clinicalDataMultiStudyFilter, clinicalDataType, projection),

@@ -26,21 +26,27 @@ class ColumnStoreCoExpressionControllerTest {
   }
 
   @Test
-  void fetchCoExpressionsHandlesNullGeneSampleListAndSampleIds() {
-    when(useCase.execute(anyString(), anyString(), anyInt(), anyString(), anyDouble()))
-        .thenReturn(List.of());
-    when(useCase.execute(anyString(), anyString(), anyInt(), anyList(), anyDouble()))
-        .thenReturn(List.of());
+  void fetchCoExpressionsHandlesNullGeneSampleListAndSampleIds() throws Exception {
+    when(useCase.stream(anyString(), anyString(), anyInt(), anyString(), anyDouble()))
+        .thenAnswer(inv -> java.util.stream.Stream.empty());
+    when(useCase.stream(anyString(), anyString(), anyInt(), anyList(), anyDouble()))
+        .thenAnswer(inv -> java.util.stream.Stream.empty());
 
     var nullGene = new CoExpressionFilter(null, "sl1", null, null);
-    assertEquals(0, controller.fetchCoExpressions("mpA", "mpB", nullGene, 0.3).getBody().size());
+    var nullGeneResp = controller.fetchCoExpressions("mpA", "mpB", nullGene, 0.3);
+    assertEquals(200, nullGeneResp.getStatusCode().value());
+    var out = new java.io.ByteArrayOutputStream();
+    nullGeneResp.getBody().writeTo(out);
+    assertEquals("[]", out.toString());
 
     var byList = new CoExpressionFilter(null, "sl1", 3417, null);
-    assertEquals(
-        200, controller.fetchCoExpressions("mpA", "mpB", byList, null).getStatusCode().value());
+    var byListResp = controller.fetchCoExpressions("mpA", "mpB", byList, null);
+    assertEquals(200, byListResp.getStatusCode().value());
+    byListResp.getBody().writeTo(new java.io.ByteArrayOutputStream());
 
     var byIds = new CoExpressionFilter(List.of("s1"), null, 3417, null);
-    assertEquals(
-        200, controller.fetchCoExpressions("mpA", "mpB", byIds, 0.5).getStatusCode().value());
+    var byIdsResp = controller.fetchCoExpressions("mpA", "mpB", byIds, 0.5);
+    assertEquals(200, byIdsResp.getStatusCode().value());
+    byIdsResp.getBody().writeTo(new java.io.ByteArrayOutputStream());
   }
 }

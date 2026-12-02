@@ -197,6 +197,105 @@ public class JdbcMutationRepository implements MutationRepository {
     return jdbcClient.sql(sql.toString()).params(params).query(META_ROW_MAPPER).single();
   }
 
+  @Override
+  public Stream<Mutation> streamMutationsBySampleListId(
+      String molecularProfileId,
+      String sampleListId,
+      List<Integer> entrezGeneIds,
+      MutationQueryOptions options) {
+    if (molecularProfileId == null
+        || molecularProfileId.isBlank()
+        || sampleListId == null
+        || sampleListId.isBlank()) {
+      return Stream.empty();
+    }
+    MutationQueryOptions opts =
+        options != null ? options : MutationQueryOptions.defaults(ProjectionType.SUMMARY);
+    ProjectionType proj = opts.projection() != null ? opts.projection() : ProjectionType.SUMMARY;
+
+    String selectBase =
+        switch (proj) {
+          case ID -> SELECT_ID_SQL;
+          case DETAILED -> SELECT_DETAILED_SQL;
+          case SUMMARY, META -> SELECT_SUMMARY_SQL;
+        };
+    Map<String, Object> params = new LinkedHashMap<>();
+    StringBuilder sql = new StringBuilder(selectBase);
+    appendSampleListWhereClause(
+        sql, params, molecularProfileId, sampleListId, entrezGeneIds, opts.snpOnly());
+
+    String safeSortCol =
+        proj != ProjectionType.ID ? MutationSortField.resolveSqlColumn(opts.sortBy()) : null;
+    if (safeSortCol != null) {
+      String safeDir = "DESC".equalsIgnoreCase(opts.direction()) ? "DESC" : "ASC";
+      sql.append(" ORDER BY ").append(safeSortCol).append(' ').append(safeDir);
+    } else {
+      sql.append(" ORDER BY molecularProfileId ASC, sampleId ASC, entrezGeneId ASC");
+    }
+
+    if (opts.pageSize() > 0) {
+      sql.append(" LIMIT :limit OFFSET :offset");
+      params.put("limit", opts.pageSize());
+      params.put("offset", opts.offset());
+    }
+
+    RowMapper<Mutation> mapper =
+        switch (proj) {
+          case ID -> ID_ROW_MAPPER;
+          case DETAILED -> STREAMING_DETAILED_ROW_MAPPER;
+          case SUMMARY, META -> STREAMING_SUMMARY_ROW_MAPPER;
+        };
+    return jdbcClient.sql(sql.toString()).params(params).query(mapper).stream();
+  }
+
+  @Override
+  public MutationMeta getMetaMutationsBySampleListId(
+      String molecularProfileId, String sampleListId, List<Integer> entrezGeneIds) {
+    if (molecularProfileId == null
+        || molecularProfileId.isBlank()
+        || sampleListId == null
+        || sampleListId.isBlank()) {
+      return new MutationMeta(0L, 0L);
+    }
+    StringBuilder sql =
+        new StringBuilder(
+            """
+            SELECT
+                COUNT(*),
+                COUNT(DISTINCT sampleInternalId)
+            FROM mutation_derived
+            """);
+    Map<String, Object> params = new LinkedHashMap<>();
+    appendSampleListWhereClause(
+        sql, params, molecularProfileId, sampleListId, entrezGeneIds, false);
+    sql.append(" SETTINGS use_query_cache = 1");
+    return jdbcClient.sql(sql.toString()).params(params).query(META_ROW_MAPPER).single();
+  }
+
+  private static void appendSampleListWhereClause(
+      StringBuilder sql,
+      Map<String, Object> params,
+      String molecularProfileId,
+      String sampleListId,
+      List<Integer> entrezGeneIds,
+      boolean snpOnly) {
+    sql.append(" WHERE molecularProfileId = :molecularProfileId");
+    params.put("molecularProfileId", molecularProfileId);
+    sql.append(
+        " AND sampleInternalId IN ("
+            + "SELECT sll.sample_id FROM sample_list sl "
+            + "INNER JOIN sample_list_list sll ON sl.list_id = sll.list_id "
+            + "WHERE sl.stable_id = :sampleListId)");
+    params.put("sampleListId", sampleListId);
+    if (entrezGeneIds != null && !entrezGeneIds.isEmpty()) {
+      sql.append(" AND entrezGeneId IN (:entrezGeneIds)");
+      params.put("entrezGeneIds", entrezGeneIds);
+    }
+    if (snpOnly) {
+      sql.append(" AND variantType = 'SNP'");
+    }
+  }
+
   private static String buildMutationQuerySql(
       List<String> molecularProfileIds,
       List<String> sampleIds,

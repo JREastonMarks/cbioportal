@@ -38,6 +38,10 @@ public class GetAlterationCountByGeneUseCase extends AbstractAlterationCountByGe
                   "AlterationType " + alterationType + " not supported.");
         };
 
+    if (rawCounts.isEmpty()) {
+      return List.of();
+    }
+
     List<AlterationCountByGene> combined =
         AlterationUtil.combineAlterationCountsWithConflictingHugoSymbols(rawCounts);
     ProfiledMetadata meta = loadProfiledMetadata(studyViewFilterContext, alterationType);
@@ -57,7 +61,11 @@ public class GetAlterationCountByGeneUseCase extends AbstractAlterationCountByGe
   }
 
   private Map<String, Double> loadMutSigQValues(StudyViewFilterContext studyViewFilterContext) {
-    List<String> distinctStudyIds = getFilteredStudyIdsUseCase.execute(studyViewFilterContext);
+    List<String> effectiveStudies = studyViewFilterContext.effectiveStudyIds();
+    List<String> distinctStudyIds =
+        effectiveStudies.size() == 1
+            ? effectiveStudies
+            : getFilteredStudyIdsUseCase.execute(studyViewFilterContext);
     if (distinctStudyIds.size() != 1) {
       return Map.of();
     }

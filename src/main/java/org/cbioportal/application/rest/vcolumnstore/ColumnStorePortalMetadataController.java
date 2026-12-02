@@ -448,7 +448,8 @@ public class ColumnStorePortalMetadataController {
 
     boolean applyCohortFilter = !effectiveFilter.isUnfilteredStudyQuery();
 
-    // Batch stats across all non-CUSTOM attributes in a single ClickHouse query instead of N
+    // Batch stats across all non-CUSTOM attributes in a single ClickHouse query
+    // instead of N
     // queries.
     List<String> statsAttrIds = new java.util.ArrayList<>();
     for (var attrFilter : request.attributes()) {
@@ -491,7 +492,8 @@ public class ColumnStorePortalMetadataController {
               + " AND attribute_value_num IS NOT NULL"
               + cohortClause
               + " )"
-              + " GROUP BY attribute_name";
+              + " GROUP BY attribute_name"
+              + " SETTINGS use_query_cache = 1";
       jdbcClient
           .sql(statsSql)
           .params(statsParams)
@@ -512,7 +514,10 @@ public class ColumnStorePortalMetadataController {
           .list();
     }
 
-    List<Map<String, Object>> results = new java.util.ArrayList<>();
+    // Build bin specs for every attribute first so we can execute ONE batched
+    // ClickHouse query
+    // across all attributes instead of N sequential round-trips.
+    List<BinSpec> specs = new java.util.ArrayList<>();
     for (var attrFilter : request.attributes()) {
       String attrId = attrFilter.attributeId();
       if (attrId == null || attrId.isBlank()) {
@@ -532,9 +537,7 @@ public class ColumnStorePortalMetadataController {
                 .sorted()
                 .toList();
         if (!cutpoints.isEmpty()) {
-          results.addAll(
-              buildCutpointBins(
-                  studyIds, filterContext, applyCohortFilter, attrId, cutpoints, true, true));
+          specs.add(new CutpointBinSpec(attrId, cutpoints, true, true));
         }
         continue;
       }
@@ -550,18 +553,14 @@ public class ColumnStorePortalMetadataController {
       double q3 = stats[4];
 
       if (method == org.cbioportal.domain.studyview.DataBinMethod.MEDIAN) {
-        results.addAll(
-            buildCutpointBins(
-                studyIds, filterContext, applyCohortFilter, attrId, List.of(q2), true, true));
+        specs.add(new CutpointBinSpec(attrId, List.of(q2), true, true));
         continue;
       }
 
       if (method == org.cbioportal.domain.studyview.DataBinMethod.QUARTILE) {
         List<Double> cutpoints =
             java.util.stream.Stream.of(q1, q2, q3).distinct().sorted().toList();
-        results.addAll(
-            buildCutpointBins(
-                studyIds, filterContext, applyCohortFilter, attrId, cutpoints, true, true));
+        specs.add(new CutpointBinSpec(attrId, cutpoints, true, true));
         continue;
       }
 
@@ -594,15 +593,7 @@ public class ColumnStorePortalMetadataController {
         boolean hasLowerTail = cfg.minBinCutoff() != null || minVal <= firstEdge;
         boolean hasUpperTail =
             cfg.maxBinCutoff() != null || maxVal > cutpoints.get(cutpoints.size() - 1);
-        results.addAll(
-            buildCutpointBins(
-                studyIds,
-                filterContext,
-                applyCohortFilter,
-                attrId,
-                cutpoints,
-                hasLowerTail,
-                hasUpperTail));
+        specs.add(new CutpointBinSpec(attrId, cutpoints, hasLowerTail, hasUpperTail));
         continue;
       }
 
@@ -618,78 +609,218 @@ public class ColumnStorePortalMetadataController {
       double lastEdge = Math.ceil(upperFence / step) * step;
       int numMidBins = Math.max(1, (int) Math.round((lastEdge - firstEdge) / step));
       boolean hasUpperTail = maxVal > lastEdge;
+      specs.add(new UniformBinSpec(attrId, firstEdge, lastEdge, step, numMidBins, hasUpperTail));
+    }
 
-      Map<String, Object> binParams = new LinkedHashMap<>();
-      binParams.put("studyIds", studyIds);
-      binParams.put("attrId", attrId);
-      binParams.put("firstEdge", firstEdge);
-      binParams.put("lastEdge", lastEdge);
-      binParams.put("step", step);
-      binParams.put("numMidBins", numMidBins);
-      binParams.put("hasUpperTail", hasUpperTail);
-      String binCohortClause = buildBinCohortClause(filterContext, applyCohortFilter, binParams);
+    if (specs.isEmpty()) {
+      return ResponseEntity.ok(Collections.emptyList());
+    }
 
-      String binSql =
-          "SELECT"
-              + " multiIf("
-              + " v <= :firstEdge, -1,"
-              + " :hasUpperTail AND v > :lastEdge, :numMidBins,"
-              + " least(:numMidBins - 1, toInt64(floor((v - :firstEdge) / :step)))"
-              + " ) AS bin_idx,"
-              + " count() AS cnt"
-              + " FROM ("
-              + " SELECT attribute_value_num AS v"
-              + " FROM clinical_data_derived"
-              + " WHERE cancer_study_identifier IN (:studyIds)"
-              + " AND attribute_name = :attrId"
-              + " AND attribute_value_num IS NOT NULL"
-              + binCohortClause
-              + " )"
-              + " GROUP BY bin_idx"
-              + " ORDER BY bin_idx ASC";
-      Map<Long, Long> countsByIdx = new LinkedHashMap<>();
-      jdbcClient
-          .sql(binSql)
-          .params(binParams)
-          .query(
-              (rs, rowNum) -> {
-                countsByIdx.put(rs.getLong("bin_idx"), rs.getLong("cnt"));
-                return null;
-              })
-          .list();
-
-      // Lower tail bin (<= firstEdge)
-      long lowerCnt = countsByIdx.getOrDefault(-1L, 0L);
-      if (lowerCnt > 0) {
-        Map<String, Object> lowBin = new LinkedHashMap<>();
-        lowBin.put("specialValue", "<=");
-        lowBin.put("end", roundBinEdge(firstEdge));
-        lowBin.put("count", lowerCnt);
-        lowBin.put("attributeId", attrId);
-        results.add(lowBin);
+    // Partition into batches of unique attributeIds (normally a single batch of all
+    // attributes).
+    List<List<BinSpec>> batches = new java.util.ArrayList<>();
+    for (BinSpec spec : specs) {
+      List<BinSpec> targetBatch = null;
+      for (List<BinSpec> batch : batches) {
+        boolean dup = batch.stream().anyMatch(s -> s.attrId().equals(spec.attrId()));
+        if (!dup) {
+          targetBatch = batch;
+          break;
+        }
       }
-      // Intermediate bins (including 0-count bins for uniform axis spacing)
-      for (int i = 0; i < numMidBins; i++) {
-        double start = roundBinEdge(firstEdge + i * step);
-        double end = roundBinEdge(firstEdge + (i + 1) * step);
-        Map<String, Object> bin = new LinkedHashMap<>();
-        bin.put("start", start);
-        bin.put("end", end);
-        bin.put("count", countsByIdx.getOrDefault((long) i, 0L));
-        bin.put("attributeId", attrId);
-        results.add(bin);
+      if (targetBatch == null) {
+        targetBatch = new java.util.ArrayList<>();
+        batches.add(targetBatch);
       }
-      // Upper tail bin (> lastEdge)
-      if (hasUpperTail) {
-        Map<String, Object> highBin = new LinkedHashMap<>();
-        highBin.put("specialValue", ">");
-        highBin.put("start", roundBinEdge(lastEdge));
-        highBin.put("count", countsByIdx.getOrDefault((long) numMidBins, 0L));
-        highBin.put("attributeId", attrId);
-        results.add(highBin);
+      targetBatch.add(spec);
+    }
+
+    boolean useClickHouseCache = !statsAttrIds.isEmpty();
+    Map<BinSpec, Map<Long, Long>> countsBySpec = new java.util.IdentityHashMap<>();
+    for (List<BinSpec> batch : batches) {
+      Map<String, Map<Long, Long>> batchCounts =
+          executeBatchedBinQuery(
+              studyIds, filterContext, applyCohortFilter, batch, useClickHouseCache);
+      for (BinSpec spec : batch) {
+        countsBySpec.put(spec, batchCounts.getOrDefault(spec.attrId(), Map.of()));
+      }
+    }
+
+    List<Map<String, Object>> results = new java.util.ArrayList<>();
+    for (BinSpec spec : specs) {
+      Map<Long, Long> countsByIdx = countsBySpec.getOrDefault(spec, Map.of());
+      if (spec instanceof UniformBinSpec u) {
+        long lowerCnt = countsByIdx.getOrDefault(-1L, 0L);
+        if (lowerCnt > 0) {
+          Map<String, Object> lowBin = new LinkedHashMap<>();
+          lowBin.put("specialValue", "<=");
+          lowBin.put("end", roundBinEdge(u.firstEdge()));
+          lowBin.put("count", lowerCnt);
+          lowBin.put("attributeId", u.attrId());
+          results.add(lowBin);
+        }
+        for (int i = 0; i < u.numMidBins(); i++) {
+          double start = roundBinEdge(u.firstEdge() + i * u.step());
+          double end = roundBinEdge(u.firstEdge() + (i + 1) * u.step());
+          Map<String, Object> bin = new LinkedHashMap<>();
+          bin.put("start", start);
+          bin.put("end", end);
+          bin.put("count", countsByIdx.getOrDefault((long) i, 0L));
+          bin.put("attributeId", u.attrId());
+          results.add(bin);
+        }
+        if (u.hasUpperTail()) {
+          Map<String, Object> highBin = new LinkedHashMap<>();
+          highBin.put("specialValue", ">");
+          highBin.put("start", roundBinEdge(u.lastEdge()));
+          highBin.put("count", countsByIdx.getOrDefault((long) u.numMidBins(), 0L));
+          highBin.put("attributeId", u.attrId());
+          results.add(highBin);
+        }
+      } else if (spec instanceof CutpointBinSpec c) {
+        int k = c.cutpoints().size();
+        long lowerCnt = countsByIdx.getOrDefault(-1L, 0L);
+        if (c.includeLowerTail() || lowerCnt > 0) {
+          Map<String, Object> lowBin = new LinkedHashMap<>();
+          lowBin.put("specialValue", "<=");
+          lowBin.put("end", roundBinEdge(c.cutpoints().get(0)));
+          lowBin.put("count", lowerCnt);
+          lowBin.put("attributeId", c.attrId());
+          results.add(lowBin);
+        }
+        for (int i = 0; i < k - 1; i++) {
+          Map<String, Object> midBin = new LinkedHashMap<>();
+          midBin.put("start", roundBinEdge(c.cutpoints().get(i)));
+          midBin.put("end", roundBinEdge(c.cutpoints().get(i + 1)));
+          midBin.put("count", countsByIdx.getOrDefault((long) i, 0L));
+          midBin.put("attributeId", c.attrId());
+          results.add(midBin);
+        }
+        long upperCnt = countsByIdx.getOrDefault((long) (k - 1), 0L);
+        if (c.includeUpperTail() || upperCnt > 0) {
+          Map<String, Object> highBin = new LinkedHashMap<>();
+          highBin.put("specialValue", ">");
+          highBin.put("start", roundBinEdge(c.cutpoints().get(k - 1)));
+          highBin.put("count", upperCnt);
+          highBin.put("attributeId", c.attrId());
+          results.add(highBin);
+        }
       }
     }
     return ResponseEntity.ok(results);
+  }
+
+  private sealed interface BinSpec permits UniformBinSpec, CutpointBinSpec {
+    String attrId();
+  }
+
+  private record UniformBinSpec(
+      String attrId,
+      double firstEdge,
+      double lastEdge,
+      double step,
+      int numMidBins,
+      boolean hasUpperTail)
+      implements BinSpec {}
+
+  private record CutpointBinSpec(
+      String attrId, List<Double> cutpoints, boolean includeLowerTail, boolean includeUpperTail)
+      implements BinSpec {}
+
+  private Map<String, Map<Long, Long>> executeBatchedBinQuery(
+      List<String> studyIds,
+      StudyViewFilterContext filterContext,
+      boolean applyCohortFilter,
+      List<BinSpec> batch,
+      boolean useClickHouseCache) {
+    Map<String, Object> params = new LinkedHashMap<>();
+    params.put("studyIds", studyIds);
+    List<String> batchAttrIds = batch.stream().map(BinSpec::attrId).toList();
+    params.put("binAttrIds", batchAttrIds);
+
+    StringBuilder binIdxExpr = new StringBuilder();
+    if (batch.size() == 1) {
+      appendSingleBinExpr(binIdxExpr, batch.getFirst(), 0, params);
+    } else {
+      binIdxExpr.append("CASE");
+      for (int idx = 0; idx < batch.size(); idx++) {
+        BinSpec spec = batch.get(idx);
+        String attrParam = "ba_" + idx;
+        params.put(attrParam, spec.attrId());
+        binIdxExpr.append(" WHEN attribute_name = :").append(attrParam).append(" THEN ");
+        appendSingleBinExpr(binIdxExpr, spec, idx, params);
+      }
+      binIdxExpr.append(" END");
+    }
+
+    String cohortClause = buildBinCohortClause(filterContext, applyCohortFilter, params);
+    String sql =
+        "SELECT attribute_name, "
+            + binIdxExpr
+            + " AS bin_idx, COUNT(*) AS cnt FROM ("
+            + " SELECT attribute_name, attribute_value_num AS v"
+            + " FROM clinical_data_derived"
+            + " WHERE cancer_study_identifier IN (:studyIds)"
+            + " AND attribute_name IN (:binAttrIds)"
+            + " AND attribute_value_num IS NOT NULL"
+            + cohortClause
+            + ") t GROUP BY attribute_name, bin_idx ORDER BY attribute_name, bin_idx ASC"
+            + (useClickHouseCache ? " SETTINGS use_query_cache = 1" : "");
+
+    Map<String, Map<Long, Long>> countsByAttr = new LinkedHashMap<>();
+    jdbcClient
+        .sql(sql)
+        .params(params)
+        .query(
+            (rs, rowNum) -> {
+              String attrName = rs.getString("attribute_name");
+              long binIdx = rs.getLong("bin_idx");
+              long cnt = rs.getLong("cnt");
+              countsByAttr.computeIfAbsent(attrName, k -> new LinkedHashMap<>()).put(binIdx, cnt);
+              return null;
+            })
+        .list();
+    return countsByAttr;
+  }
+
+  private static void appendSingleBinExpr(
+      StringBuilder sb, BinSpec spec, int idx, Map<String, Object> params) {
+    if (spec instanceof UniformBinSpec u) {
+      String fe = "fe_" + idx;
+      String le = "le_" + idx;
+      String st = "st_" + idx;
+      String nmb = "nmb_" + idx;
+      String hut = "hut_" + idx;
+      params.put(fe, u.firstEdge());
+      params.put(le, u.lastEdge());
+      params.put(st, u.step());
+      params.put(nmb, u.numMidBins());
+      params.put(hut, u.hasUpperTail());
+      sb.append("multiIf(v <= :")
+          .append(fe)
+          .append(", -1, :")
+          .append(hut)
+          .append(" AND v > :")
+          .append(le)
+          .append(", :")
+          .append(nmb)
+          .append(", least(:")
+          .append(nmb)
+          .append(" - 1, toInt64(floor((v - :")
+          .append(fe)
+          .append(") / :")
+          .append(st)
+          .append("))))");
+    } else if (spec instanceof CutpointBinSpec c) {
+      int k = c.cutpoints().size();
+      sb.append("CASE");
+      for (int i = 0; i < k; i++) {
+        String pName = "c_" + idx + "_" + i;
+        sb.append(" WHEN v <= :").append(pName).append(" THEN ").append(i - 1);
+        params.put(pName, c.cutpoints().get(i));
+      }
+      sb.append(" ELSE ").append(k - 1).append(" END");
+    }
   }
 
   static org.cbioportal.domain.studyview.DataBinMethod resolveDataBinMethod(
@@ -725,80 +856,6 @@ public class ColumnStorePortalMetadataController {
         + ") OR (type = 'patient' AND "
         + patientPred
         + "))";
-  }
-
-  private List<Map<String, Object>> buildCutpointBins(
-      List<String> studyIds,
-      StudyViewFilterContext filterContext,
-      boolean applyCohortFilter,
-      String attrId,
-      List<Double> cutpoints,
-      boolean includeLowerTail,
-      boolean includeUpperTail) {
-    int k = cutpoints.size();
-    StringBuilder caseExpr = new StringBuilder("CASE");
-    Map<String, Object> params = new LinkedHashMap<>();
-    params.put("studyIds", studyIds);
-    params.put("attrId", attrId);
-    for (int i = 0; i < k; i++) {
-      String pName = "c" + i;
-      caseExpr.append(" WHEN v <= :").append(pName).append(" THEN ").append(i - 1);
-      params.put(pName, cutpoints.get(i));
-    }
-    caseExpr.append(" ELSE ").append(k - 1).append(" END");
-    String cohortClause = buildBinCohortClause(filterContext, applyCohortFilter, params);
-
-    String sql =
-        "SELECT "
-            + caseExpr
-            + " AS bin_idx, COUNT(*) AS cnt FROM ("
-            + " SELECT attribute_value_num AS v"
-            + " FROM clinical_data_derived"
-            + " WHERE cancer_study_identifier IN (:studyIds)"
-            + " AND attribute_name = :attrId"
-            + " AND attribute_value_num IS NOT NULL"
-            + cohortClause
-            + ") t GROUP BY bin_idx ORDER BY bin_idx ASC";
-
-    Map<Long, Long> countsByIdx = new LinkedHashMap<>();
-    jdbcClient
-        .sql(sql)
-        .params(params)
-        .query(
-            (rs, rowNum) -> {
-              countsByIdx.put(rs.getLong("bin_idx"), rs.getLong("cnt"));
-              return null;
-            })
-        .list();
-
-    List<Map<String, Object>> bins = new java.util.ArrayList<>();
-    long lowerCnt = countsByIdx.getOrDefault(-1L, 0L);
-    if (includeLowerTail || lowerCnt > 0) {
-      Map<String, Object> lowBin = new LinkedHashMap<>();
-      lowBin.put("specialValue", "<=");
-      lowBin.put("end", roundBinEdge(cutpoints.get(0)));
-      lowBin.put("count", lowerCnt);
-      lowBin.put("attributeId", attrId);
-      bins.add(lowBin);
-    }
-    for (int i = 0; i < k - 1; i++) {
-      Map<String, Object> midBin = new LinkedHashMap<>();
-      midBin.put("start", roundBinEdge(cutpoints.get(i)));
-      midBin.put("end", roundBinEdge(cutpoints.get(i + 1)));
-      midBin.put("count", countsByIdx.getOrDefault((long) i, 0L));
-      midBin.put("attributeId", attrId);
-      bins.add(midBin);
-    }
-    long upperCnt = countsByIdx.getOrDefault((long) (k - 1), 0L);
-    if (includeUpperTail || upperCnt > 0) {
-      Map<String, Object> highBin = new LinkedHashMap<>();
-      highBin.put("specialValue", ">");
-      highBin.put("start", roundBinEdge(cutpoints.get(k - 1)));
-      highBin.put("count", upperCnt);
-      highBin.put("attributeId", attrId);
-      bins.add(highBin);
-    }
-    return bins;
   }
 
   private static double niceBinStep(double range, int targetBins) {
@@ -846,32 +903,115 @@ public class ColumnStorePortalMetadataController {
       value = "/copy-number-segments/fetch",
       consumes = MediaType.APPLICATION_JSON_VALUE,
       produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List> fetchCopyNumberSegments(
-      @RequestBody(required = false) Object request) {
-    String sql =
-        "SELECT study_id, patient_id, sample_id, chromosome, start, end, segment_mean, number_of_probes FROM copy_number_segment LIMIT 1000";
-    try {
-      List data =
-          jdbcClient
-              .sql(sql)
-              .query(
-                  (rs, rowNum) -> {
-                    Map<String, Object> map = new LinkedHashMap<>();
-                    map.put("studyId", rs.getString("study_id"));
-                    map.put("patientId", rs.getString("patient_id"));
-                    map.put("sampleId", rs.getString("sample_id"));
-                    map.put("chromosome", rs.getString("chromosome"));
-                    map.put("start", rs.getLong("start"));
-                    map.put("end", rs.getLong("end"));
-                    map.put("segmentMean", rs.getDouble("segment_mean"));
-                    map.put("numberOfProbes", rs.getInt("number_of_probes"));
-                    return map;
-                  })
-              .list();
-      return ResponseEntity.ok(data);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+  public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody>
+      fetchCopyNumberSegments(
+          @RequestBody(required = false) List<SampleIdentifier> sampleIdentifiers,
+          @RequestParam(required = false) String chromosome,
+          @RequestParam(defaultValue = "SUMMARY")
+              org.cbioportal.domain.common.ProjectionType projection,
+          @RequestParam(defaultValue = "10000000") int pageSize,
+          @RequestParam(defaultValue = "0") int pageNumber,
+          @RequestParam(required = false) String sortBy,
+          @RequestParam(defaultValue = "ASC") String direction) {
+    if (sampleIdentifiers == null || sampleIdentifiers.isEmpty()) {
+      if (projection == org.cbioportal.domain.common.ProjectionType.META) {
+        org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+        headers.add(
+            org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.TOTAL_COUNT_HEADER,
+            "0");
+        return new ResponseEntity<>(headers, org.springframework.http.HttpStatus.OK);
+      }
+      return org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.streamCollection(
+          STREAM_OBJECT_MAPPER,
+          org.cbioportal.application.rest.response.CopyNumberSegDTO.class,
+          Collections.emptyList(),
+          null);
     }
+
+    if (projection == org.cbioportal.domain.common.ProjectionType.META) {
+      org.cbioportal.domain.common.CountMeta meta =
+          cnaRepository.getMetaCopyNumberSegments(sampleIdentifiers, chromosome);
+      org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+      headers.add(
+          org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.TOTAL_COUNT_HEADER,
+          String.valueOf(meta.totalCount()));
+      return new ResponseEntity<>(headers, org.springframework.http.HttpStatus.OK);
+    }
+
+    return org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.streamArray(
+        STREAM_OBJECT_MAPPER,
+        org.cbioportal.application.rest.response.CopyNumberSegDTO.class,
+        () ->
+            cnaRepository.streamCopyNumberSegments(
+                sampleIdentifiers, chromosome, pageSize, pageNumber, sortBy, direction),
+        CopyNumberSegMapper.INSTANCE::toDto,
+        null);
+  }
+
+  public record GisticToGeneDTO(Long gisticRoiId, Integer entrezGeneId, String hugoGeneSymbol) {}
+
+  public record GisticDTO(
+      Long gisticRoiId,
+      String cancerStudyId,
+      Integer chromosome,
+      String cytoband,
+      Long widePeakStart,
+      Long widePeakEnd,
+      @com.fasterxml.jackson.annotation.JsonProperty("qValue") Double qValue,
+      Boolean amp,
+      List<GisticToGeneDTO> genes) {}
+
+  @PreAuthorize(
+      "hasPermission(#studyId, 'CancerStudyId', T(org.cbioportal.legacy.utils.security.AccessLevel).READ)")
+  @GetMapping(
+      value = "/studies/{studyId}/significant-copy-number-regions",
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<List<GisticDTO>> getSignificantCopyNumberRegions(
+      @PathVariable String studyId,
+      @RequestParam(defaultValue = "SUMMARY")
+          org.cbioportal.domain.common.ProjectionType projection,
+      @RequestParam(defaultValue = "10000000") int pageSize,
+      @RequestParam(defaultValue = "0") int pageNumber,
+      @RequestParam(required = false) String sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
+    if (projection == org.cbioportal.domain.common.ProjectionType.META) {
+      org.cbioportal.domain.common.CountMeta meta =
+          cnaRepository.getMetaSignificantCopyNumberRegions(studyId);
+      org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+      headers.add(
+          org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.TOTAL_COUNT_HEADER,
+          String.valueOf(meta.totalCount()));
+      return new ResponseEntity<>(headers, org.springframework.http.HttpStatus.OK);
+    }
+
+    List<org.cbioportal.domain.genomic.cna.GisticPeak> peaks =
+        cnaRepository.getSignificantCopyNumberRegions(
+            studyId, projection, pageSize, pageNumber, sortBy, direction);
+    List<GisticDTO> dtos =
+        peaks.stream()
+            .map(
+                p ->
+                    new GisticDTO(
+                        (long) p.gisticRoiId(),
+                        p.studyId(),
+                        p.chromosome(),
+                        p.cytoband(),
+                        p.widePeakStart(),
+                        p.widePeakEnd(),
+                        p.qValue(),
+                        p.amp(),
+                        p.genes() == null
+                            ? null
+                            : p.genes().stream()
+                                .map(
+                                    g ->
+                                        new GisticToGeneDTO(
+                                            (long) p.gisticRoiId(),
+                                            g.entrezGeneId(),
+                                            g.hugoGeneSymbol()))
+                                .toList()))
+            .toList();
+    return ResponseEntity.ok(dtos);
   }
 
   @PostMapping(

@@ -91,6 +91,7 @@ public class ColumnarStoreStudyViewController {
       @RequestBody(required = false) StudyViewFilter studyViewFilter) {
     return JsonStreamingResponseUtil.streamArray(
         objectMapper,
+        SampleDTO.class,
         () -> studyViewService.streamFilteredSamples(studyViewFilter),
         SampleMapper.INSTANCE::toSampleDTO,
         null);
@@ -109,11 +110,14 @@ public class ColumnarStoreStudyViewController {
           @Content(
               array =
                   @ArraySchema(schema = @Schema(implementation = AlterationCountByGeneDTO.class))))
-  public ResponseEntity<List<AlterationCountByGeneDTO>> fetchMutatedGenes(
+  public ResponseEntity<StreamingResponseBody> fetchMutatedGenes(
       @RequestBody(required = false) StudyViewFilter studyViewFilter) {
-    return ResponseEntity.ok(
-        AlterationCountByGeneMapper.INSTANCE.toDTOs(
-            studyViewService.getMutatedGenes(studyViewFilter)));
+    return JsonStreamingResponseUtil.streamArray(
+        objectMapper,
+        AlterationCountByGeneDTO.class,
+        () -> studyViewService.getMutatedGenes(studyViewFilter).stream(),
+        AlterationCountByGeneMapper.INSTANCE::toDTO,
+        null);
   }
 
   @RequestMapping(
@@ -153,10 +157,14 @@ public class ColumnarStoreStudyViewController {
           @Content(
               array =
                   @ArraySchema(schema = @Schema(implementation = CopyNumberCountByGeneDTO.class))))
-  public ResponseEntity<List<CopyNumberCountByGeneDTO>> fetchCnaGenes(
+  public ResponseEntity<StreamingResponseBody> fetchCnaGenes(
       @RequestBody(required = false) StudyViewFilter studyViewFilter) {
-    return ResponseEntity.ok(
-        CopyNumberCountByGeneMapper.INSTANCE.toDTOs(studyViewService.getCnaGenes(studyViewFilter)));
+    return JsonStreamingResponseUtil.streamArray(
+        objectMapper,
+        CopyNumberCountByGeneDTO.class,
+        () -> studyViewService.getCnaGenes(studyViewFilter).stream(),
+        CopyNumberCountByGeneMapper.INSTANCE::toDTO,
+        null);
   }
 
   @RequestMapping(
@@ -173,14 +181,17 @@ public class ColumnarStoreStudyViewController {
               array =
                   @ArraySchema(schema = @Schema(implementation = AlterationCountByGeneDTO.class))))
   @PreAuthorize("hasPermission(#studyViewFilter, 'StudyViewFilter', 'READ')")
-  public ResponseEntity<List<AlterationCountByGeneDTO>> fetchStructuralVariantGenes(
+  public ResponseEntity<StreamingResponseBody> fetchStructuralVariantGenes(
       @Parameter(required = true, description = "Study view filter")
           @Valid
           @RequestBody(required = false)
           StudyViewFilter studyViewFilter) {
-    return ResponseEntity.ok(
-        AlterationCountByGeneMapper.INSTANCE.toDTOs(
-            studyViewService.getStructuralVariantGenes(studyViewFilter)));
+    return JsonStreamingResponseUtil.streamArray(
+        objectMapper,
+        AlterationCountByGeneDTO.class,
+        () -> studyViewService.getStructuralVariantGenes(studyViewFilter).stream(),
+        AlterationCountByGeneMapper.INSTANCE::toDTO,
+        null);
   }
 
   @RequestMapping(
@@ -378,6 +389,195 @@ public class ColumnarStoreStudyViewController {
     return ResponseEntity.ok(
         ClinicalEventTypeCountMapper.INSTANCE.toDTOs(
             studyViewService.getClinicalEventTypeCounts(studyViewFilter)));
+  }
+
+  public record DensityPlotBinDTO(
+      Integer count,
+      java.math.BigDecimal binX,
+      java.math.BigDecimal binY,
+      java.math.BigDecimal minX,
+      java.math.BigDecimal maxX,
+      java.math.BigDecimal minY,
+      java.math.BigDecimal maxY) {}
+
+  public record DensityPlotDataDTO(
+      List<DensityPlotBinDTO> bins, Double pearsonCorr, Double spearmanCorr) {}
+
+  @RequestMapping(
+      value = "/clinical-data-density-plot/fetch",
+      method = RequestMethod.POST,
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @Operation(description = "Fetch clinical data density plot bins by study view filter")
+  @PreAuthorize("hasPermission(#studyViewFilter, 'StudyViewFilter', 'READ')")
+  public ResponseEntity<DensityPlotDataDTO> fetchClinicalDataDensityPlot(
+      @RequestParam String xAxisAttributeId,
+      @RequestParam(defaultValue = "50") Integer xAxisBinCount,
+      @RequestParam(required = false) java.math.BigDecimal xAxisStart,
+      @RequestParam(required = false) java.math.BigDecimal xAxisEnd,
+      @RequestParam String yAxisAttributeId,
+      @RequestParam(defaultValue = "50") Integer yAxisBinCount,
+      @RequestParam(required = false) java.math.BigDecimal yAxisStart,
+      @RequestParam(required = false) java.math.BigDecimal yAxisEnd,
+      @RequestParam(required = false, defaultValue = "false") Boolean xAxisLogScale,
+      @RequestParam(required = false, defaultValue = "false") Boolean yAxisLogScale,
+      @RequestBody(required = false) StudyViewFilter studyViewFilter) {
+    if (studyViewFilter == null
+        || xAxisAttributeId == null
+        || xAxisAttributeId.isBlank()
+        || yAxisAttributeId == null
+        || yAxisAttributeId.isBlank()) {
+      return ResponseEntity.ok(new DensityPlotDataDTO(List.of(), null, null));
+    }
+
+    int xBins = xAxisBinCount != null && xAxisBinCount > 0 ? xAxisBinCount : 50;
+    int yBins = yAxisBinCount != null && yAxisBinCount > 0 ? yAxisBinCount : 50;
+    boolean useXLog =
+        Boolean.TRUE.equals(xAxisLogScale) && "MUTATION_COUNT".equals(xAxisAttributeId);
+    boolean useYLog =
+        Boolean.TRUE.equals(yAxisLogScale) && "MUTATION_COUNT".equals(yAxisAttributeId);
+
+    List<org.cbioportal.domain.clinical.ClinicalData> rows =
+        studyViewService.getSampleClinicalData(
+            studyViewFilter, List.of(xAxisAttributeId, yAxisAttributeId));
+
+    java.util.Map<String, Double> xBySample = new java.util.LinkedHashMap<>();
+    java.util.Map<String, Double> yBySample = new java.util.LinkedHashMap<>();
+    for (org.cbioportal.domain.clinical.ClinicalData row : rows) {
+      if (row.attrValue() == null || row.sampleId() == null) {
+        continue;
+      }
+      double parsed;
+      try {
+        parsed = Double.parseDouble(row.attrValue());
+        if (!Double.isFinite(parsed)) {
+          continue;
+        }
+      } catch (NumberFormatException e) {
+        continue;
+      }
+      String key = row.studyId() + "_" + row.sampleId();
+      if (xAxisAttributeId.equals(row.attrId())) {
+        xBySample.put(key, useXLog ? Math.log(1.0 + parsed) : parsed);
+      } else if (yAxisAttributeId.equals(row.attrId())) {
+        yBySample.put(key, useYLog ? Math.log(1.0 + parsed) : parsed);
+      }
+    }
+
+    int pairCount = 0;
+    for (String k : xBySample.keySet()) {
+      if (yBySample.containsKey(k)) {
+        pairCount++;
+      }
+    }
+    if (pairCount == 0) {
+      return ResponseEntity.ok(new DensityPlotDataDTO(List.of(), null, null));
+    }
+
+    double[] xValues = new double[pairCount];
+    double[] yValues = new double[pairCount];
+    double minXAll = Double.POSITIVE_INFINITY;
+    double maxXAll = Double.NEGATIVE_INFINITY;
+    double minYAll = Double.POSITIVE_INFINITY;
+    double maxYAll = Double.NEGATIVE_INFINITY;
+    int idx = 0;
+    for (java.util.Map.Entry<String, Double> e : xBySample.entrySet()) {
+      Double yv = yBySample.get(e.getKey());
+      if (yv != null) {
+        double xv = e.getValue();
+        xValues[idx] = xv;
+        yValues[idx] = yv;
+        if (xv < minXAll) minXAll = xv;
+        if (xv > maxXAll) maxXAll = xv;
+        if (yv < minYAll) minYAll = yv;
+        if (yv > maxYAll) maxYAll = yv;
+        idx++;
+      }
+    }
+
+    double xStartVal =
+        xAxisStart == null
+            ? minXAll
+            : (useXLog ? Math.log(1.0 + xAxisStart.doubleValue()) : xAxisStart.doubleValue());
+    double xEndVal =
+        xAxisEnd == null
+            ? maxXAll
+            : (useXLog ? Math.log(1.0 + xAxisEnd.doubleValue()) : xAxisEnd.doubleValue());
+    double yStartVal =
+        yAxisStart == null
+            ? minYAll
+            : (useYLog ? Math.log(1.0 + yAxisStart.doubleValue()) : yAxisStart.doubleValue());
+    double yEndVal =
+        yAxisEnd == null
+            ? maxYAll
+            : (useYLog ? Math.log(1.0 + yAxisEnd.doubleValue()) : yAxisEnd.doubleValue());
+
+    double xInterval = (xEndVal - xStartVal) / xBins;
+    double yInterval = (yEndVal - yStartVal) / yBins;
+
+    int totalBins = xBins * yBins;
+    int[] counts = new int[totalBins];
+    double[] binMinX = new double[totalBins];
+    double[] binMaxX = new double[totalBins];
+    double[] binMinY = new double[totalBins];
+    double[] binMaxY = new double[totalBins];
+    java.util.Arrays.fill(binMinX, Double.POSITIVE_INFINITY);
+    java.util.Arrays.fill(binMaxX, Double.NEGATIVE_INFINITY);
+    java.util.Arrays.fill(binMinY, Double.POSITIVE_INFINITY);
+    java.util.Arrays.fill(binMaxY, Double.NEGATIVE_INFINITY);
+
+    for (int i = 0; i < pairCount; i++) {
+      double xv = xValues[i];
+      double yv = yValues[i];
+      if (xv < xStartVal || xv > xEndVal || yv < yStartVal || yv > yEndVal) {
+        continue;
+      }
+      int xi = xInterval == 0.0 ? 0 : (int) ((xv - xStartVal) / xInterval);
+      int yi = yInterval == 0.0 ? 0 : (int) ((yv - yStartVal) / yInterval);
+      if (xi >= xBins) xi = xBins - 1;
+      if (yi >= yBins) yi = yBins - 1;
+      if (xi < 0) xi = 0;
+      if (yi < 0) yi = 0;
+      int flat = xi * yBins + yi;
+      counts[flat]++;
+      if (xv < binMinX[flat]) binMinX[flat] = xv;
+      if (xv > binMaxX[flat]) binMaxX[flat] = xv;
+      if (yv < binMinY[flat]) binMinY[flat] = yv;
+      if (yv > binMaxY[flat]) binMaxY[flat] = yv;
+    }
+
+    List<DensityPlotBinDTO> nonEmptyBins = new java.util.ArrayList<>();
+    for (int xi = 0; xi < xBins; xi++) {
+      for (int yi = 0; yi < yBins; yi++) {
+        int flat = xi * yBins + yi;
+        if (counts[flat] > 0) {
+          nonEmptyBins.add(
+              new DensityPlotBinDTO(
+                  counts[flat],
+                  java.math.BigDecimal.valueOf(xStartVal + xi * xInterval),
+                  java.math.BigDecimal.valueOf(yStartVal + yi * yInterval),
+                  java.math.BigDecimal.valueOf(binMinX[flat]),
+                  java.math.BigDecimal.valueOf(binMaxX[flat]),
+                  java.math.BigDecimal.valueOf(binMinY[flat]),
+                  java.math.BigDecimal.valueOf(binMaxY[flat])));
+        }
+      }
+    }
+
+    Double pearson = 0.0;
+    Double spearman = 0.0;
+    if (pairCount > 1) {
+      double p =
+          new org.apache.commons.math3.stat.correlation.PearsonsCorrelation()
+              .correlation(xValues, yValues);
+      double s =
+          new org.apache.commons.math3.stat.correlation.SpearmansCorrelation()
+              .correlation(xValues, yValues);
+      pearson = Double.isFinite(p) ? p : null;
+      spearman = Double.isFinite(s) ? s : null;
+    }
+
+    return ResponseEntity.ok(new DensityPlotDataDTO(nonEmptyBins, pearson, spearman));
   }
 
   @RequestMapping(

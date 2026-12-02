@@ -242,7 +242,18 @@ class ColumnStorePortalMetadataControllerTest {
     segs.getBody().writeTo(segOut);
     var segJson = new com.fasterxml.jackson.databind.ObjectMapper().readTree(segOut.toByteArray());
     assertEquals(1, segJson.size());
-    assertFalse(controller.fetchCopyNumberSegments(null).getBody() == null);
+    assertFalse(
+        controller
+                .fetchCopyNumberSegments(
+                    null,
+                    null,
+                    org.cbioportal.domain.common.ProjectionType.SUMMARY,
+                    100,
+                    0,
+                    null,
+                    "ASC")
+                .getBody()
+            == null);
 
     // Empty/null bin counts
     assertTrue(controller.fetchClinicalDataBinCounts(null, "STATIC").getBody().isEmpty());
@@ -294,7 +305,13 @@ class ColumnStorePortalMetadataControllerTest {
             .getBody()
             .isEmpty());
     // Cover fetchCopyNumberSegments
-    assertEquals(200, controller.fetchCopyNumberSegments(null).getStatusCode().value());
+    assertEquals(
+        200,
+        controller
+            .fetchCopyNumberSegments(
+                null, null, org.cbioportal.domain.common.ProjectionType.META, 100, 0, null, "ASC")
+            .getStatusCode()
+            .value());
   }
 
   @Test

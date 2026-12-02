@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 import org.cbioportal.domain.clinical.ClinicalAttribute;
 import org.cbioportal.domain.clinical.ClinicalData;
@@ -11,8 +12,11 @@ import org.cbioportal.domain.clinical.ClinicalDataCount;
 import org.cbioportal.domain.clinical.ClinicalDataCountItem;
 import org.cbioportal.domain.clinical.ClinicalDataType;
 import org.cbioportal.domain.common.StringDeduplicator;
+import org.cbioportal.domain.studyview.MaterializedCohort;
 import org.cbioportal.domain.studyview.StudyViewFilterContext;
 import org.cbioportal.domain.studyview.StudyViewFilterSqlBuilder;
+import org.cbioportal.infrastructure.cohortcache.ClickHouseCohortCacheService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -74,10 +78,20 @@ public class JdbcClinicalDataRepository implements ClinicalDataRepository {
               rs.getInt(3) // 3: count
               );
 
+  private static final int LARGE_ID_LIST_THRESHOLD = 1000;
+
   private final JdbcClient jdbcClient;
+  private final ClickHouseCohortCacheService cohortCacheService;
 
   public JdbcClinicalDataRepository(JdbcClient jdbcClient) {
+    this(jdbcClient, Optional.empty());
+  }
+
+  @Autowired
+  public JdbcClinicalDataRepository(
+      JdbcClient jdbcClient, Optional<ClickHouseCohortCacheService> cohortCacheService) {
     this.jdbcClient = jdbcClient;
+    this.cohortCacheService = cohortCacheService.orElse(null);
   }
 
   @Override
@@ -436,7 +450,7 @@ public class JdbcClinicalDataRepository implements ClinicalDataRepository {
     };
   }
 
-  private static String buildFetchWhereClause(
+  private String buildFetchWhereClause(
       List<String> uniqueIds,
       List<String> attributeIds,
       List<String> studyIds,
@@ -450,11 +464,29 @@ public class JdbcClinicalDataRepository implements ClinicalDataRepository {
       where.append(" AND cd.cancer_study_identifier IN (:studyIds)");
     }
     if (uniqueIds != null && !uniqueIds.isEmpty()) {
-      params.put("uniqueIds", uniqueIds);
-      if (clinicalDataType == ClinicalDataType.SAMPLE) {
-        where.append(" AND cd.sample_unique_id IN (:uniqueIds)");
+      String idCol =
+          clinicalDataType == ClinicalDataType.SAMPLE
+              ? "cd.sample_unique_id"
+              : "cd.patient_unique_id";
+      if (cohortCacheService != null && uniqueIds.size() >= LARGE_ID_LIST_THRESHOLD) {
+        Optional<MaterializedCohort> materialized =
+            cohortCacheService.materializeExplicitIds(uniqueIds);
+        if (materialized.isPresent()) {
+          MaterializedCohort cohort = materialized.get();
+          params.put("uniqueIds_ck", cohort.cohortKey());
+          where
+              .append(" AND ")
+              .append(idCol)
+              .append(" IN (SELECT sample_unique_id FROM ")
+              .append(cohort.tableName())
+              .append(" WHERE cohort_key = :uniqueIds_ck)");
+        } else {
+          params.put("uniqueIds", uniqueIds);
+          where.append(" AND ").append(idCol).append(" IN (:uniqueIds)");
+        }
       } else {
-        where.append(" AND cd.patient_unique_id IN (:uniqueIds)");
+        params.put("uniqueIds", uniqueIds);
+        where.append(" AND ").append(idCol).append(" IN (:uniqueIds)");
       }
     }
     if (attributeIds != null && !attributeIds.isEmpty()) {

@@ -27,4 +27,10 @@ public class FetchMetaMutationsUseCase {
     return mutationRepository.getMetaMutationsInMultipleMolecularProfiles(
         molecularProfileIds, sampleIds, filter.entrezGeneIds());
   }
+
+  public MutationMeta executeBySampleListId(
+      String molecularProfileId, String sampleListId, List<Integer> entrezGeneIds) {
+    return mutationRepository.getMetaMutationsBySampleListId(
+        molecularProfileId, sampleListId, entrezGeneIds);
+  }
 }

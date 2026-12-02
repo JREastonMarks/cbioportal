@@ -68,6 +68,19 @@ public class FetchCoExpressionsUseCase {
       String molecularProfileIdA,
       String molecularProfileIdB,
       int entrezGeneId,
+      String sampleListId,
+      double threshold) {
+    List<String> sampleIds = sampleListRepository.getAllSampleIdsInSampleList(sampleListId);
+    if (sampleIds.isEmpty()) {
+      return Stream.empty();
+    }
+    return stream(molecularProfileIdA, molecularProfileIdB, entrezGeneId, sampleIds, threshold);
+  }
+
+  public Stream<CoExpression> stream(
+      String molecularProfileIdA,
+      String molecularProfileIdB,
+      int entrezGeneId,
       List<String> sampleIds,
       double threshold) {
     if (sampleIds == null || sampleIds.isEmpty()) {

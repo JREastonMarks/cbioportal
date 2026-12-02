@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 import org.cbioportal.domain.cohort.SampleIdentifier;
 import org.cbioportal.domain.common.CountMeta;
@@ -14,6 +15,9 @@ import org.cbioportal.domain.genomic.cna.CopyNumberSegment;
 import org.cbioportal.domain.genomic.cna.DiscreteCnaValue;
 import org.cbioportal.domain.genomic.cna.GisticPeak;
 import org.cbioportal.domain.genomic.cna.GisticToGene;
+import org.cbioportal.domain.studyview.MaterializedCohort;
+import org.cbioportal.infrastructure.cohortcache.ClickHouseCohortCacheService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -129,10 +133,45 @@ public class JdbcCnaRepository implements CnaRepository {
           alteration_driver_annotation.driver_tiers_filter_annotation
       """;
 
+  private static final int LARGE_ID_LIST_THRESHOLD = 1000;
+
   private final JdbcClient jdbcClient;
+  private final ClickHouseCohortCacheService cohortCacheService;
 
   public JdbcCnaRepository(JdbcClient jdbcClient) {
+    this(jdbcClient, Optional.empty());
+  }
+
+  @Autowired
+  public JdbcCnaRepository(
+      JdbcClient jdbcClient, Optional<ClickHouseCohortCacheService> cohortCacheService) {
     this.jdbcClient = jdbcClient;
+    this.cohortCacheService = cohortCacheService.orElse(null);
+  }
+
+  private void appendSampleIdentifierFilter(
+      StringBuilder sql,
+      Map<String, Object> params,
+      Collection<SampleIdentifier> sampleIdentifiers) {
+    List<String> uniqueKeys =
+        sampleIdentifiers.stream()
+            .map(SampleIdentifier::toCompositeClickHouseKey)
+            .distinct()
+            .toList();
+    if (cohortCacheService != null && uniqueKeys.size() >= LARGE_ID_LIST_THRESHOLD) {
+      Optional<MaterializedCohort> materialized =
+          cohortCacheService.materializeExplicitIds(uniqueKeys);
+      if (materialized.isPresent()) {
+        MaterializedCohort cohort = materialized.get();
+        params.put("cna_ck", cohort.cohortKey());
+        sql.append(" AND sample_derived.sample_unique_id IN (SELECT sample_unique_id FROM ")
+            .append(cohort.tableName())
+            .append(" WHERE cohort_key = :cna_ck)");
+        return;
+      }
+    }
+    params.put("uniqueKeys", uniqueKeys);
+    sql.append(" AND sample_derived.sample_unique_id IN (:uniqueKeys)");
   }
 
   @Override
@@ -250,8 +289,6 @@ public class JdbcCnaRepository implements CnaRepository {
     }
     List<String> studyIds =
         sampleIdentifiers.stream().map(SampleIdentifier::studyId).distinct().toList();
-    List<String> colonKeys =
-        sampleIdentifiers.stream().map(SampleIdentifier::toColonCompositeKey).distinct().toList();
     StringBuilder sql =
         new StringBuilder(
             """
@@ -273,11 +310,10 @@ public class JdbcCnaRepository implements CnaRepository {
                 SELECT cancer_study_id FROM cancer_study WHERE cancer_study_identifier IN (:studyIds)
             )
               AND sample_derived.cancer_study_identifier IN (:studyIds)
-              AND concat(sample_derived.cancer_study_identifier, ':', sample_derived.sample_stable_id) IN (:colonKeys)
             """);
     Map<String, Object> params = new LinkedHashMap<>();
     params.put("studyIds", studyIds);
-    params.put("colonKeys", colonKeys);
+    appendSampleIdentifierFilter(sql, params, sampleIdentifiers);
 
     if (chromosome != null && !chromosome.isBlank()) {
       params.put("chromosome", chromosome);
@@ -303,8 +339,6 @@ public class JdbcCnaRepository implements CnaRepository {
     }
     List<String> studyIds =
         sampleIdentifiers.stream().map(SampleIdentifier::studyId).distinct().toList();
-    List<String> colonKeys =
-        sampleIdentifiers.stream().map(SampleIdentifier::toColonCompositeKey).distinct().toList();
     StringBuilder sql =
         new StringBuilder(
             """
@@ -315,11 +349,10 @@ public class JdbcCnaRepository implements CnaRepository {
                 SELECT cancer_study_id FROM cancer_study WHERE cancer_study_identifier IN (:studyIds)
             )
               AND sample_derived.cancer_study_identifier IN (:studyIds)
-              AND concat(sample_derived.cancer_study_identifier, ':', sample_derived.sample_stable_id) IN (:colonKeys)
             """);
     Map<String, Object> params = new LinkedHashMap<>();
     params.put("studyIds", studyIds);
-    params.put("colonKeys", colonKeys);
+    appendSampleIdentifierFilter(sql, params, sampleIdentifiers);
     if (chromosome != null && !chromosome.isBlank()) {
       params.put("chromosome", chromosome);
       sql.append(" AND copy_number_seg.chr = :chromosome");
