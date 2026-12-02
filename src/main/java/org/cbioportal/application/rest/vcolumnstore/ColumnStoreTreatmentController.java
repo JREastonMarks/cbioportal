@@ -139,7 +139,7 @@ public class ColumnStoreTreatmentController {
         SELECT COUNT(*) > 0
         FROM clinical_event_data_derived
         WHERE cancer_study_identifier IN (:studyIds)
-          AND lower(event_type) = 'treatment'
+          AND event_type_lower = 'treatment'
           AND key = 'AGENT'
         LIMIT 1
         """;

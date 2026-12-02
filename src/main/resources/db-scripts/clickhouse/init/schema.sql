@@ -222,6 +222,8 @@ CREATE TABLE IF NOT EXISTS clinical_data_derived (
     patient_unique_id String,
     attribute_name LowCardinality (String),
     attribute_value String,
+    attribute_value_num Nullable (Float64),
+    is_na UInt8,
     cancer_study_identifier LowCardinality (String),
     type LowCardinality (String)
 ) ENGINE = MergeTree
@@ -252,10 +254,11 @@ CREATE TABLE clinical_event_data_derived (
     start_date Int32,
     stop_date Int32 DEFAULT 0,
     event_type LowCardinality (String),
+    event_type_lower LowCardinality (String),
     cancer_study_identifier LowCardinality (String)
 ) ENGINE = MergeTree
 ORDER BY (
-        cancer_study_identifier, event_type, patient_unique_id
+        cancer_study_identifier, event_type_lower, patient_unique_id
     );
 
 CREATE TABLE clinical_event_derived (
@@ -309,13 +312,15 @@ CREATE TABLE copy_number_seg (
     `seg_id` Int64,
     `cancer_study_id` Int64,
     `sample_id` Int64,
-    `chr` String,
-    `start` Int64,
-    `end` Int64,
+    `chr` LowCardinality (String),
+    `start` Int64 CODEC (Delta, ZSTD),
+    `end` Int64 CODEC (Delta, ZSTD),
     `num_probes` Int64,
     `segment_mean` Float64
 ) ENGINE = MergeTree
-ORDER BY (seg_id);
+ORDER BY (
+        cancer_study_id, sample_id, chr, start
+    );
 
 CREATE TABLE copy_number_seg_file (
     `seg_file_id` Int64,
@@ -372,12 +377,12 @@ CREATE TABLE IF NOT EXISTS generic_assay_data_derived (
     patient_unique_id String,
     genetic_entity_id String,
     value String,
-    generic_assay_type String,
-    profile_stable_id String,
-    entity_stable_id String,
-    datatype String,
+    generic_assay_type LowCardinality (String),
+    profile_stable_id LowCardinality (String),
+    entity_stable_id LowCardinality (String),
+    datatype LowCardinality (String),
     patient_level NUMERIC,
-    profile_type String
+    profile_type LowCardinality (String)
 ) ENGINE = MergeTree ()
 ORDER BY (
         profile_type, entity_stable_id, patient_unique_id, sample_unique_id
@@ -447,9 +452,11 @@ ORDER BY (
 CREATE TABLE IF NOT EXISTS genetic_alteration_derived (
     sample_unique_id String,
     cancer_study_identifier LowCardinality (String),
-    hugo_gene_symbol String,
+    hugo_gene_symbol LowCardinality (String),
     profile_type LowCardinality (String),
-    alteration_value Nullable (String)
+    alteration_value Nullable (String),
+    alteration_value_num Nullable (Float64),
+    is_na UInt8
 ) ENGINE = MergeTree ()
 ORDER BY (
         cancer_study_identifier, hugo_gene_symbol, profile_type, sample_unique_id
@@ -495,7 +502,7 @@ ORDER BY (genetic_profile_id);
 
 CREATE TABLE IF NOT EXISTS genomic_event_derived (
     sample_unique_id String,
-    hugo_gene_symbol String,
+    hugo_gene_symbol LowCardinality (String),
     entrez_gene_id Int32,
     gene_panel_stable_id LowCardinality (String),
     cancer_study_identifier LowCardinality (String),
@@ -504,18 +511,21 @@ CREATE TABLE IF NOT EXISTS genomic_event_derived (
     mutation_variant String,
     mutation_type LowCardinality (String),
     mutation_status LowCardinality (String),
+    mutation_status_lower LowCardinality (String),
     driver_filter LowCardinality (String),
+    driver_filter_lower LowCardinality (String),
     driver_filter_annotation String,
     driver_tiers_filter LowCardinality (String),
+    driver_tiers_filter_lower LowCardinality (String),
     driver_tiers_filter_annotation String,
     cna_alteration Nullable (Int8),
-    cna_cytoband String,
+    cna_cytoband LowCardinality (String),
     sv_event_info String,
     patient_unique_id String,
     off_panel Boolean DEFAULT FALSE
 ) ENGINE = MergeTree
 ORDER BY (
-        genetic_profile_stable_id, cancer_study_identifier, variant_type, entrez_gene_id, hugo_gene_symbol, sample_unique_id
+        cancer_study_identifier, variant_type, genetic_profile_stable_id, entrez_gene_id, hugo_gene_symbol, sample_unique_id
     );
 
 CREATE TABLE gistic (
@@ -587,7 +597,7 @@ CREATE TABLE mutation (
     `normal_alt_count` Nullable (Int64) COMMENT 'Normal alternate allele count.',
     `normal_ref_count` Nullable (Int64) COMMENT 'Normal reference allele count.',
     `amino_acid_change` Nullable (String) COMMENT 'Amino acid change from mutation.',
-    `annotation_json` Nullable (String) COMMENT 'JSON-formatted annotations.'
+    `annotation_json` Nullable (String) COMMENT 'JSON-formatted annotations.' CODEC (ZSTD)
 ) ENGINE = MergeTree
 ORDER BY (
         genetic_profile_id, entrez_gene_id
@@ -605,41 +615,41 @@ ORDER BY (
     );
 
 CREATE TABLE mutation_derived (
-    molecularProfileId String COMMENT 'Stable ID of the genetic profile',
+    molecularProfileId LowCardinality (String) COMMENT 'Stable ID of the genetic profile',
     sampleId String COMMENT 'Stable ID of the sample',
     sampleInternalId Int64,
     patientId String COMMENT 'Stable ID of the patient',
     entrezGeneId Int64 COMMENT 'Entrez Gene ID from mutation table (NOT NULL)',
-    studyId String COMMENT 'Cancer study identifier',
+    studyId LowCardinality (String) COMMENT 'Cancer study identifier',
     center Nullable (String) COMMENT 'Sequencing center',
-    mutationStatus Nullable (String) COMMENT 'Mutation status (e.g., Somatic, Germline)',
-    validationStatus Nullable (String) COMMENT 'Validation status',
+    mutationStatus LowCardinality (Nullable (String)) COMMENT 'Mutation status (e.g., Somatic, Germline)',
+    validationStatus LowCardinality (Nullable (String)) COMMENT 'Validation status',
     tumorAltCount Nullable (Int64) COMMENT 'Tumor alternate allele count',
     tumorRefCount Nullable (Int64) COMMENT 'Tumor reference allele count',
     normalAltCount Nullable (Int64) COMMENT 'Normal alternate allele count',
     normalRefCount Nullable (Int64) COMMENT 'Normal reference allele count',
     aminoAcidChange Nullable (String) COMMENT 'Amino acid change',
-    chr Nullable (String) COMMENT 'Chromosome',
-    startPosition Nullable (Int64) COMMENT 'Start position',
-    endPosition Nullable (Int64) COMMENT 'End position',
+    chr LowCardinality (Nullable (String)) COMMENT 'Chromosome',
+    startPosition Nullable (Int64) COMMENT 'Start position' CODEC (Delta, ZSTD),
+    endPosition Nullable (Int64) COMMENT 'End position' CODEC (Delta, ZSTD),
     referenceAllele Nullable (String) COMMENT 'Reference allele',
     tumorSeqAllele Nullable (String) COMMENT 'Tumor sequence allele',
     proteinChange Nullable (String) COMMENT 'Protein change',
-    mutationType Nullable (String) COMMENT 'Type of mutation',
-    ncbiBuild Nullable (String) COMMENT 'NCBI build version',
-    variantType Nullable (String) COMMENT 'Variant type',
+    mutationType LowCardinality (Nullable (String)) COMMENT 'Type of mutation',
+    ncbiBuild LowCardinality (Nullable (String)) COMMENT 'NCBI build version',
+    variantType LowCardinality (Nullable (String)) COMMENT 'Variant type',
     refseqMrnaId Nullable (String) COMMENT 'RefSeq mRNA ID',
     proteinPosStart Nullable (Int64) COMMENT 'Protein position start',
     proteinPosEnd Nullable (Int64) COMMENT 'Protein position end',
     keyword Nullable (String) COMMENT 'Keyword',
-    annotationJSON Nullable (String) COMMENT 'Annotation JSON',
-    driverFilter Nullable (String) COMMENT 'Driver filter',
+    annotationJSON Nullable (String) COMMENT 'Annotation JSON' CODEC (ZSTD),
+    driverFilter LowCardinality (Nullable (String)) COMMENT 'Driver filter',
     driverFilterAnnotation Nullable (String) COMMENT 'Driver filter annotation',
-    driverTiersFilter Nullable (String) COMMENT 'Driver tiers filter',
+    driverTiersFilter LowCardinality (Nullable (String)) COMMENT 'Driver tiers filter',
     driverTiersFilterAnnotation Nullable (String) COMMENT 'Driver tiers filter annotation',
     `GENE.entrezGeneId` Nullable (Int64) COMMENT 'Gene entrez ID',
-    `GENE.hugoGeneSymbol` Nullable (String) COMMENT 'HUGO gene symbol',
-    `GENE.type` Nullable (String) COMMENT 'Gene type',
+    `GENE.hugoGeneSymbol` LowCardinality (Nullable (String)) COMMENT 'HUGO gene symbol',
+    `GENE.type` LowCardinality (Nullable (String)) COMMENT 'Gene type',
     `alleleSpecificCopyNumber.ascnIntegerCopyNumber` Nullable (Int64) COMMENT 'ASCN integer copy number',
     `alleleSpecificCopyNumber.ascnMethod` Nullable (String) COMMENT 'ASCN method',
     `alleleSpecificCopyNumber.ccfExpectedCopiesUpper` Nullable (Float64) COMMENT 'CCF expected copies upper bound',
@@ -748,7 +758,7 @@ CREATE TABLE sample_cna_event (
     `cna_event_id` Int64 COMMENT 'References cna_event.cna_event_id.',
     `sample_id` Int64 COMMENT 'References sample.internal_id.',
     `genetic_profile_id` Int64 COMMENT 'References genetic_profile.genetic_profile_id.',
-    `annotation_json` Nullable (String) COMMENT 'JSON-formatted annotation details.'
+    `annotation_json` Nullable (String) COMMENT 'JSON-formatted annotation details.' CODEC (ZSTD)
 ) ENGINE = MergeTree PRIMARY KEY (
     genetic_profile_id,
     cna_event_id,
@@ -809,7 +819,7 @@ CREATE TABLE sample_to_gene_panel_derived (
     genetic_profile_id LowCardinality (String)
 ) ENGINE = MergeTree ()
 ORDER BY (
-        gene_panel_id, alteration_type, genetic_profile_id, sample_unique_id
+        cancer_study_identifier, alteration_type, genetic_profile_id, gene_panel_id, sample_unique_id
     );
 
 CREATE TABLE structural_variant (
@@ -852,7 +862,7 @@ CREATE TABLE structural_variant (
     `length` Nullable (Int64),
     `comments` Nullable (String),
     `sv_status` String,
-    `annotation_json` Nullable (String)
+    `annotation_json` Nullable (String) CODEC (ZSTD)
 ) ENGINE = MergeTree
 ORDER BY (
         `sample_id`, `genetic_profile_id`
@@ -874,4 +884,4 @@ CREATE TABLE users (
 ) ENGINE = MergeTree
 ORDER BY (email);
 
-INSERT INTO info (`db_schema_version`, `geneset_version`, `gene_table_version`) VALUES ('3.2.0', 'msigdb_v2025.1.Hs', 'hgnc_v7_2025.10.7');
+INSERT INTO info (`db_schema_version`, `geneset_version`, `gene_table_version`) VALUES ('3.3.0', 'msigdb_v2025.1.Hs', 'hgnc_v7_2025.10.7');

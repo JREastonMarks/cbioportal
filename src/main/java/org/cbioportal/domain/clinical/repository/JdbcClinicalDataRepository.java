@@ -496,8 +496,7 @@ public class JdbcClinicalDataRepository implements ClinicalDataRepository {
         + joinClause
         + " WHERE "
         + studyClause
-        + StudyViewFilterSqlBuilder.normalizeAttributeValueSql("attribute_value")
-        + " != 'NA' AND "
+        + "cdd.is_na = 0 AND "
         + cohortClause
         + " AND attribute_name IN (:"
         + attrParamName
@@ -524,9 +523,7 @@ public class JdbcClinicalDataRepository implements ClinicalDataRepository {
     return "SELECT attribute_name, attribute_value, cast(count(*) AS Int32) "
         + "FROM clinical_data_derived AS cdd"
         + joinClause
-        + " WHERE NOT ("
-        + StudyViewFilterSqlBuilder.isAttributeValueNaSql("attribute_value")
-        + ") AND "
+        + " WHERE cdd.is_na = 0 AND "
         + idCol
         + " IN (:"
         + uniqueIdsParam

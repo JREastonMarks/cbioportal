@@ -84,7 +84,7 @@ public final class AlterationFilterSqlBuilder {
       sql.append(" AND ").append(tableAliasPrefix).append("mutation_status = 'NA'");
     } else if (!allStatus) {
       List<String> statusBranches = new ArrayList<>(3);
-      String col = "lower(" + tableAliasPrefix + "mutation_status)";
+      String col = tableAliasPrefix + "mutation_status_lower";
       if (filter.includeGermline()) {
         statusBranches.add(col + " LIKE '%germline%'");
       }
@@ -113,14 +113,13 @@ public final class AlterationFilterSqlBuilder {
     } else if (!allDrivers) {
       List<String> driverBranches = new ArrayList<>(3);
       if (filter.includeDriver()) {
-        driverBranches.add("lower(driver_filter) = 'putative_driver'");
+        driverBranches.add("driver_filter_lower = 'putative_driver'");
       }
       if (filter.includeVUS()) {
-        driverBranches.add("lower(driver_filter) = 'putative_passenger'");
+        driverBranches.add("driver_filter_lower = 'putative_passenger'");
       }
       if (filter.includeUnknownOncogenicity()) {
-        driverBranches.add(
-            "(driver_filter IS NULL OR lower(driver_filter) IN ('unknown', 'na', ''))");
+        driverBranches.add("driver_filter_lower IN ('unknown', 'na', '')");
       }
       sql.append(" AND (").append(String.join(" OR ", driverBranches)).append(')');
     }
@@ -138,8 +137,7 @@ public final class AlterationFilterSqlBuilder {
         tierBranches.add("driver_tiers_filter IN (:af_selectedTiers)");
       }
       if (filter.includeUnknownTier()) {
-        tierBranches.add(
-            "(driver_tiers_filter IS NULL OR lower(driver_tiers_filter) IN ('', 'na', 'unknown'))");
+        tierBranches.add("driver_tiers_filter_lower IN ('', 'na', 'unknown')");
       }
       if (!tierBranches.isEmpty()) {
         sql.append(" AND (").append(String.join(" OR ", tierBranches)).append(')');

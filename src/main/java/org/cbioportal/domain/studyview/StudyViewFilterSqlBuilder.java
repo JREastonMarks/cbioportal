@@ -383,13 +383,13 @@ public final class StudyViewFilterSqlBuilder {
               + "min(cedd.start_date) AS time_taken, cedd.cancer_study_identifier AS cancer_study_identifier "
               + "FROM clinical_event_data_derived AS cedd WHERE "
               + studyClause
-              + "(event_type ILIKE 'Sample Acquisition' OR event_type ILIKE 'SPECIMEN') AND key = 'SAMPLE_ID' "
+              + "event_type_lower IN ('sample acquisition', 'specimen') AND key = 'SAMPLE_ID' "
               + "GROUP BY patient_unique_id, cedd.value, cancer_study_identifier"
               + ") AS cedd INNER JOIN ("
               + "SELECT patient_unique_id, value AS treatment, argMin(start_date, start_date) AS treatment_time_taken "
               + "FROM clinical_event_data_derived WHERE "
               + studyClause
-              + "lower(event_type) = 'treatment' AND key = 'AGENT' GROUP BY patient_unique_id, value"
+              + "event_type_lower = 'treatment' AND key = 'AGENT' GROUP BY patient_unique_id, value"
               + ") AS cedd_inner ON cedd_inner.patient_unique_id = cedd.patient_unique_id "
               + "WHERE ("
               + String.join(" OR ", orPredicates)
@@ -448,7 +448,7 @@ public final class StudyViewFilterSqlBuilder {
         boolean hasNA = gdf.values().stream().anyMatch(DataFilterValue::isNA);
         boolean hasNum = gdf.values().stream().anyMatch(v -> !v.isNA());
         String baseAlterations =
-            "SELECT sample_unique_id, alteration_value FROM genetic_alteration_derived "
+            "SELECT sample_unique_id, alteration_value, alteration_value_num, is_na FROM genetic_alteration_derived "
                 + "WHERE profile_type = :"
                 + profParam
                 + " AND hugo_gene_symbol = :"
@@ -461,15 +461,20 @@ public final class StudyViewFilterSqlBuilder {
                   + "LEFT JOIN ("
                   + baseAlterations
                   + ") AS genomic_numerical_query ON sd.sample_unique_id = genomic_numerical_query.sample_unique_id "
-                  + "WHERE alteration_value IS NULL");
+                  + "WHERE alteration_value IS NULL OR genomic_numerical_query.is_na = 1");
         }
         if (hasNum) {
           parts.add(
               "SELECT DISTINCT sample_unique_id FROM ("
                   + baseAlterations
                   + ") AS genomic_numerical_query WHERE "
-                  + buildNumericalDataFilterSql(
-                      "alteration_value", gdf.values(), "svf_gdf_num_" + i, params));
+                  + buildPrecomputedNumericalDataFilterSql(
+                      "alteration_value",
+                      "alteration_value_num",
+                      "is_na",
+                      gdf.values(),
+                      "svf_gdf_num_" + i,
+                      params));
         }
         if (!parts.isEmpty()) {
           intersectBlocks.add("(" + String.join(" UNION ALL ", parts) + ")");
@@ -698,9 +703,7 @@ public final class StudyViewFilterSqlBuilder {
       DataFilterValue v = cdf.values().get(i);
       if (v.isNA()) {
         orPreds.add(
-            "(empty(categorical_clinical_data.attribute_value) OR "
-                + normalizeAttributeValueSql("categorical_clinical_data.attribute_value")
-                + " = 'NA')");
+            "(empty(categorical_clinical_data.attribute_value) OR categorical_clinical_data.is_na = 1)");
       } else {
         String valParam = prefix + "_val_" + i;
         params.put(valParam, v.value());
@@ -725,7 +728,7 @@ public final class StudyViewFilterSqlBuilder {
             .append(uniqueIdCol)
             .append(
                 " FROM sample_derived AS sd INNER JOIN study_attribute_levels AS sal ON sd.cancer_study_identifier = sal.cancer_study_identifier "
-                    + "LEFT JOIN (SELECT sample_unique_id, patient_unique_id, attribute_value FROM clinical_data_derived WHERE attribute_name = :")
+                    + "LEFT JOIN (SELECT sample_unique_id, patient_unique_id, attribute_value, is_na FROM clinical_data_derived WHERE attribute_name = :")
             .append(attrParam)
             .append(" AND type = '")
             .append(type)
@@ -773,7 +776,7 @@ public final class StudyViewFilterSqlBuilder {
           "(SELECT DISTINCT sd."
               + uniqueIdCol
               + " FROM sample_derived AS sd INNER JOIN study_attribute_levels AS sal ON sd.cancer_study_identifier = sal.cancer_study_identifier "
-              + "LEFT JOIN (SELECT sample_unique_id, patient_unique_id, attribute_value FROM clinical_data_derived WHERE attribute_name = :"
+              + "LEFT JOIN (SELECT sample_unique_id, patient_unique_id, attribute_value, is_na FROM clinical_data_derived WHERE attribute_name = :"
               + attrParam
               + " AND type = '"
               + type
@@ -783,9 +786,7 @@ public final class StudyViewFilterSqlBuilder {
               + joinCol
               + " = categorical_clinical_data."
               + joinCol
-              + " WHERE (empty(categorical_clinical_data.attribute_value) OR "
-              + normalizeAttributeValueSql("categorical_clinical_data.attribute_value")
-              + " = 'NA') UNION ALL SELECT DISTINCT sd."
+              + " WHERE (empty(categorical_clinical_data.attribute_value) OR categorical_clinical_data.is_na = 1) UNION ALL SELECT DISTINCT sd."
               + uniqueIdCol
               + " FROM sample_derived AS sd INNER JOIN study_without_attribute AS swa ON sd.cancer_study_identifier = swa.cancer_study_identifier)");
     }
@@ -799,8 +800,13 @@ public final class StudyViewFilterSqlBuilder {
               + " AND cdd.type = '"
               + type
               + "' AND "
-              + buildNumericalDataFilterSql(
-                  "cdd.attribute_value", cdf.values(), prefix + "_num", params));
+              + buildPrecomputedNumericalDataFilterSql(
+                  "cdd.attribute_value",
+                  "cdd.attribute_value_num",
+                  "cdd.is_na",
+                  cdf.values(),
+                  prefix + "_num",
+                  params));
     }
 
     return "(WITH "
@@ -873,10 +879,82 @@ public final class StudyViewFilterSqlBuilder {
           "SELECT sample_unique_id FROM sample_derived WHERE patient_unique_id IN ("
               + "SELECT patient_unique_id FROM clinical_event_data_derived WHERE "
               + studyScope
-              + "lower(event_type) = 'treatment' AND key = 'AGENT' AND value IN (:"
+              + "event_type_lower = 'treatment' AND key = 'AGENT' AND value IN (:"
               + ptxParam
               + "))");
     }
+  }
+
+  public static String buildPrecomputedNumericalDataFilterSql(
+      String rawColumnExpr,
+      String numColumnExpr,
+      String isNaColumnExpr,
+      List<DataFilterValue> values,
+      String prefix,
+      Map<String, Object> params) {
+    List<String> orBranches = new ArrayList<>(values.size());
+
+    for (int i = 0; i < values.size(); i++) {
+      DataFilterValue v = values.get(i);
+      List<String> andParts = new ArrayList<>(4);
+      if (v.isNA()) {
+        andParts.add("(" + isNaColumnExpr + " = 1)");
+      } else if (v.value() != null) {
+        String valParam = prefix + "_val_" + i;
+        params.put(valParam, v.value());
+        andParts.add(rawColumnExpr + " ILIKE :" + valParam);
+      }
+
+      if (v.start() == null && v.end() == null) {
+        if (andParts.isEmpty()) {
+          andParts.add("1 = 1");
+        }
+      } else {
+        andParts.add(numColumnExpr + " IS NOT NULL");
+        if (v.start() != null && v.end() == null) {
+          andParts.add("NOT startsWith(" + rawColumnExpr + ", '" + LT + "')");
+        } else if (v.start() == null) {
+          andParts.add("NOT startsWith(" + rawColumnExpr + ", '" + GT + "')");
+        } else {
+          andParts.add(
+              "NOT startsWith("
+                  + rawColumnExpr
+                  + ", '"
+                  + LT
+                  + "') AND NOT startsWith("
+                  + rawColumnExpr
+                  + ", '"
+                  + GT
+                  + "')");
+        }
+
+        if (v.start() != null && v.end() != null && v.start().compareTo(v.end()) == 0) {
+          String startParam = prefix + "_start_" + i;
+          params.put(startParam, v.start().doubleValue());
+          andParts.add(
+              "abs(minus("
+                  + numColumnExpr
+                  + ", cast(:"
+                  + startParam
+                  + " AS Float64))) "
+                  + LT
+                  + " exp(-11)");
+        } else {
+          if (v.start() != null) {
+            String startParam = prefix + "_start_" + i;
+            params.put(startParam, v.start().doubleValue());
+            andParts.add(numColumnExpr + " " + GT + " cast(:" + startParam + " AS Float64)");
+          }
+          if (v.end() != null) {
+            String endParam = prefix + "_end_" + i;
+            params.put(endParam, v.end().doubleValue());
+            andParts.add(numColumnExpr + " " + LTE + " cast(:" + endParam + " AS Float64)");
+          }
+        }
+      }
+      orBranches.add("(" + String.join(" AND ", andParts) + ")");
+    }
+    return "(" + String.join(" OR ", orBranches) + ")";
   }
 
   public static String buildNumericalDataFilterSql(
