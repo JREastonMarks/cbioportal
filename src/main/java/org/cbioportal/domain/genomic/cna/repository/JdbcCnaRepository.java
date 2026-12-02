@@ -106,9 +106,7 @@ public class JdbcCnaRepository implements CnaRepository {
       FROM sample_cna_event
       INNER JOIN cna_event ON cna_event.cna_event_id = sample_cna_event.cna_event_id
       INNER JOIN genetic_profile ON sample_cna_event.genetic_profile_id = genetic_profile.genetic_profile_id
-      INNER JOIN sample ON sample_cna_event.sample_id = sample.internal_id
-      INNER JOIN patient ON sample.patient_id = patient.internal_id
-      INNER JOIN cancer_study ON patient.cancer_study_id = cancer_study.cancer_study_id
+      INNER JOIN sample_derived ON sample_cna_event.sample_id = sample_derived.internal_id
       LEFT JOIN alteration_driver_annotation
           ON sample_cna_event.genetic_profile_id = alteration_driver_annotation.genetic_profile_id
          AND sample_cna_event.sample_id = alteration_driver_annotation.sample_id
@@ -122,9 +120,9 @@ public class JdbcCnaRepository implements CnaRepository {
           cna_event.alteration,
           genetic_profile.stable_id,
           sample_cna_event.annotation_json,
-          sample.stable_id,
-          patient.stable_id,
-          cancer_study.cancer_study_identifier,
+          sample_derived.sample_stable_id,
+          sample_derived.patient_stable_id,
+          sample_derived.cancer_study_identifier,
           alteration_driver_annotation.driver_filter,
           alteration_driver_annotation.driver_filter_annotation,
           alteration_driver_annotation.driver_tiers_filter,
@@ -158,7 +156,7 @@ public class JdbcCnaRepository implements CnaRepository {
     appendDiscreteCnaWhere(
         sql, params, molecularProfileId, sampleListId, null, entrezGeneIds, alterationTypes);
     sql.append(
-        " ORDER BY cna_event.entrez_gene_id ASC, cna_event.alteration ASC, sample.stable_id ASC");
+        " ORDER BY cna_event.entrez_gene_id ASC, cna_event.alteration ASC, sample_derived.sample_stable_id ASC");
 
     return jdbcClient
         .sql(sql.toString())
@@ -188,7 +186,7 @@ public class JdbcCnaRepository implements CnaRepository {
     appendDiscreteCnaWhere(
         sql, params, molecularProfileId, null, sampleIds, entrezGeneIds, alterationTypes);
     sql.append(
-        " ORDER BY cna_event.entrez_gene_id ASC, cna_event.alteration ASC, sample.stable_id ASC");
+        " ORDER BY cna_event.entrez_gene_id ASC, cna_event.alteration ASC, sample_derived.sample_stable_id ASC");
 
     return jdbcClient
         .sql(sql.toString())
@@ -203,7 +201,11 @@ public class JdbcCnaRepository implements CnaRepository {
       String sampleListId,
       Collection<Integer> entrezGeneIds,
       Collection<Integer> alterationTypes) {
-    StringBuilder sql = new StringBuilder("SELECT COUNT(*) ").append(DISCRETE_CNA_FROM_SQL);
+    StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM sample_cna_event");
+    if ((entrezGeneIds != null && !entrezGeneIds.isEmpty())
+        || (alterationTypes != null && !alterationTypes.isEmpty())) {
+      sql.append(" INNER JOIN cna_event ON cna_event.cna_event_id = sample_cna_event.cna_event_id");
+    }
     Map<String, Object> params = new LinkedHashMap<>();
     appendDiscreteCnaWhere(
         sql, params, molecularProfileId, sampleListId, null, entrezGeneIds, alterationTypes);
@@ -218,7 +220,15 @@ public class JdbcCnaRepository implements CnaRepository {
       Collection<String> sampleIds,
       Collection<Integer> entrezGeneIds,
       Collection<Integer> alterationTypes) {
-    StringBuilder sql = new StringBuilder("SELECT COUNT(*) ").append(DISCRETE_CNA_FROM_SQL);
+    StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM sample_cna_event");
+    if ((entrezGeneIds != null && !entrezGeneIds.isEmpty())
+        || (alterationTypes != null && !alterationTypes.isEmpty())) {
+      sql.append(" INNER JOIN cna_event ON cna_event.cna_event_id = sample_cna_event.cna_event_id");
+    }
+    if (sampleIds != null && !sampleIds.isEmpty()) {
+      sql.append(
+          " INNER JOIN sample_derived ON sample_cna_event.sample_id = sample_derived.internal_id");
+    }
     Map<String, Object> params = new LinkedHashMap<>();
     appendDiscreteCnaWhere(
         sql, params, molecularProfileId, null, sampleIds, entrezGeneIds, alterationTypes);
@@ -238,6 +248,8 @@ public class JdbcCnaRepository implements CnaRepository {
     if (sampleIdentifiers == null || sampleIdentifiers.isEmpty()) {
       return Stream.empty();
     }
+    List<String> studyIds =
+        sampleIdentifiers.stream().map(SampleIdentifier::studyId).distinct().toList();
     List<String> colonKeys =
         sampleIdentifiers.stream().map(SampleIdentifier::toColonCompositeKey).distinct().toList();
     StringBuilder sql =
@@ -246,22 +258,25 @@ public class JdbcCnaRepository implements CnaRepository {
             SELECT
                 copy_number_seg.seg_id,
                 copy_number_seg.cancer_study_id,
-                cancer_study.cancer_study_identifier,
+                sample_derived.cancer_study_identifier,
                 copy_number_seg.sample_id,
-                patient.stable_id,
-                sample.stable_id,
+                sample_derived.patient_stable_id,
+                sample_derived.sample_stable_id,
                 copy_number_seg.chr,
                 copy_number_seg.start,
                 copy_number_seg.end,
                 copy_number_seg.num_probes,
                 copy_number_seg.segment_mean
             FROM copy_number_seg
-            INNER JOIN cancer_study ON copy_number_seg.cancer_study_id = cancer_study.cancer_study_id
-            INNER JOIN sample ON copy_number_seg.sample_id = sample.internal_id
-            INNER JOIN patient ON sample.patient_id = patient.internal_id
-            WHERE concat(cancer_study.cancer_study_identifier, ':', sample.stable_id) IN (:colonKeys)
+            INNER JOIN sample_derived ON copy_number_seg.sample_id = sample_derived.internal_id
+            WHERE copy_number_seg.cancer_study_id IN (
+                SELECT cancer_study_id FROM cancer_study WHERE cancer_study_identifier IN (:studyIds)
+            )
+              AND sample_derived.cancer_study_identifier IN (:studyIds)
+              AND concat(sample_derived.cancer_study_identifier, ':', sample_derived.sample_stable_id) IN (:colonKeys)
             """);
     Map<String, Object> params = new LinkedHashMap<>();
+    params.put("studyIds", studyIds);
     params.put("colonKeys", colonKeys);
 
     if (chromosome != null && !chromosome.isBlank()) {
@@ -286,6 +301,8 @@ public class JdbcCnaRepository implements CnaRepository {
     if (sampleIdentifiers == null || sampleIdentifiers.isEmpty()) {
       return new CountMeta(0L);
     }
+    List<String> studyIds =
+        sampleIdentifiers.stream().map(SampleIdentifier::studyId).distinct().toList();
     List<String> colonKeys =
         sampleIdentifiers.stream().map(SampleIdentifier::toColonCompositeKey).distinct().toList();
     StringBuilder sql =
@@ -293,12 +310,15 @@ public class JdbcCnaRepository implements CnaRepository {
             """
             SELECT COUNT(*)
             FROM copy_number_seg
-            INNER JOIN cancer_study ON copy_number_seg.cancer_study_id = cancer_study.cancer_study_id
-            INNER JOIN sample ON copy_number_seg.sample_id = sample.internal_id
-            INNER JOIN patient ON sample.patient_id = patient.internal_id
-            WHERE concat(cancer_study.cancer_study_identifier, ':', sample.stable_id) IN (:colonKeys)
+            INNER JOIN sample_derived ON copy_number_seg.sample_id = sample_derived.internal_id
+            WHERE copy_number_seg.cancer_study_id IN (
+                SELECT cancer_study_id FROM cancer_study WHERE cancer_study_identifier IN (:studyIds)
+            )
+              AND sample_derived.cancer_study_identifier IN (:studyIds)
+              AND concat(sample_derived.cancer_study_identifier, ':', sample_derived.sample_stable_id) IN (:colonKeys)
             """);
     Map<String, Object> params = new LinkedHashMap<>();
+    params.put("studyIds", studyIds);
     params.put("colonKeys", colonKeys);
     if (chromosome != null && !chromosome.isBlank()) {
       params.put("chromosome", chromosome);
@@ -421,7 +441,7 @@ public class JdbcCnaRepository implements CnaRepository {
           """);
     } else if (sampleIds != null && !sampleIds.isEmpty()) {
       params.put("sampleIds", sampleIds);
-      sql.append(" AND sample.stable_id IN (:sampleIds)");
+      sql.append(" AND sample_derived.sample_stable_id IN (:sampleIds)");
     }
 
     if (entrezGeneIds != null && !entrezGeneIds.isEmpty()) {

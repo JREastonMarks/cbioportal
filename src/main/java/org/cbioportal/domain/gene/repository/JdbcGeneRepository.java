@@ -1,11 +1,14 @@
 package org.cbioportal.domain.gene.repository;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import org.cbioportal.domain.common.CountMeta;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.gene.Gene;
@@ -46,6 +49,12 @@ public class JdbcGeneRepository implements GeneRepository {
       (rs, rowNum) -> new CountMeta(rs.getLong(1)); // 1: totalCount
 
   private final JdbcClient jdbcClient;
+  private final Cache<String, List<Gene>> genesQueryCache =
+      Caffeine.newBuilder().expireAfterWrite(5, TimeUnit.MINUTES).maximumSize(64).build();
+  private final Cache<String, CountMeta> metaGenesCache =
+      Caffeine.newBuilder().expireAfterWrite(5, TimeUnit.MINUTES).maximumSize(16).build();
+  private final Cache<String, List<GeneAlias>> allAliasesCache =
+      Caffeine.newBuilder().expireAfterWrite(5, TimeUnit.MINUTES).maximumSize(1).build();
 
   public JdbcGeneRepository(JdbcClient jdbcClient) {
     this.jdbcClient = jdbcClient;
@@ -53,6 +62,26 @@ public class JdbcGeneRepository implements GeneRepository {
 
   @Override
   public List<Gene> getGenes(
+      String keyword,
+      String alias,
+      ProjectionType projection,
+      int pageSize,
+      int pageNumber,
+      String sortBy,
+      String direction) {
+    boolean cacheable =
+        (keyword == null || keyword.isBlank()) && (alias == null || alias.isBlank());
+    if (cacheable) {
+      String cacheKey =
+          projection + "|" + pageSize + "|" + pageNumber + "|" + sortBy + "|" + direction;
+      return genesQueryCache.get(
+          cacheKey,
+          k -> queryGenes(keyword, alias, projection, pageSize, pageNumber, sortBy, direction));
+    }
+    return queryGenes(keyword, alias, projection, pageSize, pageNumber, sortBy, direction);
+  }
+
+  private List<Gene> queryGenes(
       String keyword,
       String alias,
       ProjectionType projection,
@@ -102,6 +131,13 @@ public class JdbcGeneRepository implements GeneRepository {
 
   @Override
   public CountMeta getMetaGenes(String keyword, String alias) {
+    if ((keyword == null || keyword.isBlank()) && (alias == null || alias.isBlank())) {
+      return metaGenesCache.get("all", k -> queryMetaGenes(keyword, alias));
+    }
+    return queryMetaGenes(keyword, alias);
+  }
+
+  private CountMeta queryMetaGenes(String keyword, String alias) {
     StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM gene");
     Map<String, Object> params = new LinkedHashMap<>();
     appendJoinAndWhere(sql, params, keyword, alias);
@@ -259,15 +295,19 @@ public class JdbcGeneRepository implements GeneRepository {
 
   @Override
   public List<GeneAlias> getAllAliases() {
-    String sql =
-        """
-        SELECT
-            gene_alias.entrez_gene_id,
-            lower(gene_alias.gene_alias)
-        FROM gene_alias
-        SETTINGS use_query_cache = 1
-        """;
-    return jdbcClient.sql(sql).query(GENE_ALIAS_ROW_MAPPER).list();
+    return allAliasesCache.get(
+        "all",
+        k -> {
+          String sql =
+              """
+              SELECT
+                  gene_alias.entrez_gene_id,
+                  lower(gene_alias.gene_alias)
+              FROM gene_alias
+              SETTINGS use_query_cache = 1
+              """;
+          return List.copyOf(jdbcClient.sql(sql).query(GENE_ALIAS_ROW_MAPPER).list());
+        });
   }
 
   private static void appendJoinAndWhere(

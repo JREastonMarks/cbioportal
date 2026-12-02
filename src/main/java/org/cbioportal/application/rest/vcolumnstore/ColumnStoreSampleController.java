@@ -1,5 +1,6 @@
 package org.cbioportal.application.rest.vcolumnstore;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
@@ -22,6 +23,7 @@ import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.common.SortAndSearchCriteria;
 import org.cbioportal.domain.study.CancerStudyMetadata;
 import org.cbioportal.domain.study.usecase.GetCancerStudyMetadataUseCase;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -34,6 +36,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 @Tag(name = "Samples", description = " ")
 @RestController
@@ -46,11 +49,21 @@ public class ColumnStoreSampleController {
 
   private final SampleUseCases sampleUseCases;
   private final GetCancerStudyMetadataUseCase getCancerStudyMetadataUseCase;
+  private final ObjectMapper objectMapper;
 
   public ColumnStoreSampleController(
       SampleUseCases sampleUseCases, GetCancerStudyMetadataUseCase getCancerStudyMetadataUseCase) {
+    this(sampleUseCases, getCancerStudyMetadataUseCase, new ObjectMapper());
+  }
+
+  @Autowired
+  public ColumnStoreSampleController(
+      SampleUseCases sampleUseCases,
+      GetCancerStudyMetadataUseCase getCancerStudyMetadataUseCase,
+      ObjectMapper objectMapper) {
     this.sampleUseCases = sampleUseCases;
     this.getCancerStudyMetadataUseCase = getCancerStudyMetadataUseCase;
+    this.objectMapper = objectMapper;
   }
 
   @RequestMapping(
@@ -62,7 +75,7 @@ public class ColumnStoreSampleController {
       responseCode = "200",
       description = "OK",
       content = @Content(array = @ArraySchema(schema = @Schema(implementation = SampleDTO.class))))
-  public ResponseEntity<List<SampleDTO>> getSamplesByKeyword(
+  public ResponseEntity<StreamingResponseBody> getSamplesByKeyword(
       @Parameter(description = "Search keyword that applies to the study ID")
           @RequestParam(required = false)
           String keyword,
@@ -99,12 +112,13 @@ public class ColumnStoreSampleController {
       return new ResponseEntity<>(responseHeaders, HttpStatus.OK);
     }
 
-    List<Sample> samples =
-        sampleUseCases
-            .getAllSamplesUseCase()
-            .execute(
-                keyword, authorizedStudyIds, projection, pageSize, pageNumber, sortBy, direction);
-    return ResponseEntity.ok(SampleMapper.INSTANCE.toDtos(samples));
+    return JsonStreamingResponseUtil.streamArray(
+        objectMapper,
+        () ->
+            sampleUseCases.getAllSamplesUseCase().stream(
+                keyword, authorizedStudyIds, projection, pageSize, pageNumber, sortBy, direction),
+        SampleMapper.INSTANCE::toSampleDTO,
+        null);
   }
 
   @PreAuthorize("hasPermission(#sampleFilter, 'SampleFilter', 'READ')")
@@ -118,7 +132,7 @@ public class ColumnStoreSampleController {
       responseCode = "200",
       description = "OK",
       content = @Content(array = @ArraySchema(schema = @Schema(implementation = SampleDTO.class))))
-  public ResponseEntity<List<SampleDTO>> fetchSamples(
+  public ResponseEntity<StreamingResponseBody> fetchSamples(
       @Parameter(required = true, description = "List of sample identifiers")
           @Valid
           @RequestBody(required = false)
@@ -132,8 +146,11 @@ public class ColumnStoreSampleController {
       headers.add(JsonStreamingResponseUtil.TOTAL_COUNT_HEADER, String.valueOf(meta.totalCount()));
       return new ResponseEntity<>(headers, HttpStatus.OK);
     }
-    List<Sample> samples = sampleUseCases.fetchSamplesUseCase().execute(sampleFilter, projection);
-    return ResponseEntity.ok(SampleMapper.INSTANCE.toDtos(samples));
+    return JsonStreamingResponseUtil.streamArray(
+        objectMapper,
+        () -> sampleUseCases.fetchSamplesUseCase().stream(sampleFilter, projection),
+        SampleMapper.INSTANCE::toSampleDTO,
+        null);
   }
 
   @PreAuthorize("hasPermission(#studyId, 'CancerStudyId', 'READ')")
@@ -146,7 +163,7 @@ public class ColumnStoreSampleController {
       responseCode = "200",
       description = "OK",
       content = @Content(array = @ArraySchema(schema = @Schema(implementation = SampleDTO.class))))
-  public ResponseEntity<List<SampleDTO>> getAllSamplesInStudy(
+  public ResponseEntity<StreamingResponseBody> getAllSamplesInStudy(
       @PathVariable String studyId,
       @RequestParam(defaultValue = "SUMMARY") ProjectionType projection,
       @Max(SAMPLE_MAX_PAGE_SIZE) @Min(1) @RequestParam(defaultValue = SAMPLE_DEFAULT_PAGE_SIZE)
@@ -160,11 +177,13 @@ public class ColumnStoreSampleController {
       headers.add(JsonStreamingResponseUtil.TOTAL_COUNT_HEADER, String.valueOf(meta.totalCount()));
       return new ResponseEntity<>(headers, HttpStatus.OK);
     }
-    List<Sample> samples =
-        sampleUseCases
-            .getAllSamplesInStudyUseCase()
-            .execute(studyId, projection, pageSize, pageNumber, sortBy, direction);
-    return ResponseEntity.ok(SampleMapper.INSTANCE.toDtos(samples));
+    return JsonStreamingResponseUtil.streamArray(
+        objectMapper,
+        () ->
+            sampleUseCases.getAllSamplesInStudyUseCase().stream(
+                studyId, projection, pageSize, pageNumber, sortBy, direction),
+        SampleMapper.INSTANCE::toSampleDTO,
+        null);
   }
 
   @PreAuthorize("hasPermission(#studyId, 'CancerStudyId', 'READ')")

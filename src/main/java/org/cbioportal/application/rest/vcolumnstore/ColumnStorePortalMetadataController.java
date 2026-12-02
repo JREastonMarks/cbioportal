@@ -1,12 +1,15 @@
 package org.cbioportal.application.rest.vcolumnstore;
 
 import com.fasterxml.jackson.annotation.JsonRawValue;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.cbioportal.application.rest.mapper.CopyNumberSegMapper;
-import org.cbioportal.application.rest.response.CopyNumberSegDTO;
 import org.cbioportal.domain.cohort.SampleIdentifier;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
 import org.cbioportal.domain.studyview.StudyViewFilter;
@@ -32,7 +35,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api")
 public class ColumnStorePortalMetadataController {
 
+  private static final ObjectMapper STREAM_OBJECT_MAPPER = new ObjectMapper();
+
   private final JdbcClient jdbcClient;
+  private final Cache<String, List<TypeOfCancerDTO>> cancerTypesCache =
+      Caffeine.newBuilder().expireAfterWrite(5, TimeUnit.MINUTES).maximumSize(1).build();
   private final CnaRepository cnaRepository;
   private final StudyViewService studyViewService;
   private final String portalVersion;
@@ -119,6 +126,10 @@ public class ColumnStorePortalMetadataController {
   @GetMapping(value = "/cancer-types", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<TypeOfCancerDTO>> getAllCancerTypes(
       @RequestParam(defaultValue = "SUMMARY") String projection) {
+    List<TypeOfCancerDTO> cached = cancerTypesCache.getIfPresent("all");
+    if (cached != null) {
+      return ResponseEntity.ok(cached);
+    }
     String sql =
         """
         SELECT
@@ -132,17 +143,19 @@ public class ColumnStorePortalMetadataController {
         """;
     try {
       List<TypeOfCancerDTO> result =
-          jdbcClient
-              .sql(sql)
-              .query(
-                  (rs, rowNum) ->
-                      new TypeOfCancerDTO(
-                          rs.getString("type_of_cancer_id"),
-                          rs.getString("name"),
-                          rs.getString("dedicated_color"),
-                          rs.getString("short_name"),
-                          rs.getString("parent")))
-              .list();
+          List.copyOf(
+              jdbcClient
+                  .sql(sql)
+                  .query(
+                      (rs, rowNum) ->
+                          new TypeOfCancerDTO(
+                              rs.getString("type_of_cancer_id"),
+                              rs.getString("name"),
+                              rs.getString("dedicated_color"),
+                              rs.getString("short_name"),
+                              rs.getString("parent")))
+                  .list());
+      cancerTypesCache.put("all", result);
       return ResponseEntity.ok(result);
     } catch (Exception e) {
       return ResponseEntity.ok(Collections.emptyList());
@@ -806,24 +819,27 @@ public class ColumnStorePortalMetadataController {
   @GetMapping(
       value = "/studies/{studyId}/samples/{sampleId}/copy-number-segments",
       produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List<CopyNumberSegDTO>> getCopyNumberSegmentsInSample(
-      @PathVariable String studyId,
-      @PathVariable String sampleId,
-      @RequestParam(required = false) String chromosome,
-      @RequestParam(defaultValue = "10000000") int pageSize,
-      @RequestParam(defaultValue = "0") int pageNumber,
-      @RequestParam(required = false) String sortBy,
-      @RequestParam(defaultValue = "ASC") String direction) {
-    try (var stream =
-        cnaRepository.streamCopyNumberSegments(
-            List.of(new SampleIdentifier(sampleId, studyId)),
-            chromosome,
-            pageSize,
-            pageNumber,
-            sortBy,
-            direction)) {
-      return ResponseEntity.ok(stream.map(CopyNumberSegMapper.INSTANCE::toDto).toList());
-    }
+  public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody>
+      getCopyNumberSegmentsInSample(
+          @PathVariable String studyId,
+          @PathVariable String sampleId,
+          @RequestParam(required = false) String chromosome,
+          @RequestParam(defaultValue = "10000000") int pageSize,
+          @RequestParam(defaultValue = "0") int pageNumber,
+          @RequestParam(required = false) String sortBy,
+          @RequestParam(defaultValue = "ASC") String direction) {
+    return org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.streamArray(
+        STREAM_OBJECT_MAPPER,
+        () ->
+            cnaRepository.streamCopyNumberSegments(
+                List.of(new SampleIdentifier(sampleId, studyId)),
+                chromosome,
+                pageSize,
+                pageNumber,
+                sortBy,
+                direction),
+        CopyNumberSegMapper.INSTANCE::toDto,
+        null);
   }
 
   @PostMapping(

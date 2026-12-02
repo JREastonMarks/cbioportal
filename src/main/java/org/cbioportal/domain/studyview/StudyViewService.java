@@ -114,6 +114,10 @@ public class StudyViewService {
     return getFilteredSamplesUseCase.execute(buildStudyViewFilterContext(studyViewFilter));
   }
 
+  public java.util.stream.Stream<Sample> streamFilteredSamples(StudyViewFilter studyViewFilter) {
+    return getFilteredSamplesUseCase.stream(buildStudyViewFilterContext(studyViewFilter));
+  }
+
   public List<AlterationCountByGene> getMutatedGenes(StudyViewFilter studyViewFilter) {
     return alterationCountByGeneUseCases
         .getAlterationCountByGeneUseCase()

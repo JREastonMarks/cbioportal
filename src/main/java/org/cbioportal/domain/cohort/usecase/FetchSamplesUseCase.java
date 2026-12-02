@@ -1,6 +1,7 @@
 package org.cbioportal.domain.cohort.usecase;
 
 import java.util.List;
+import java.util.stream.Stream;
 import org.cbioportal.domain.cohort.Sample;
 import org.cbioportal.domain.cohort.SampleFilter;
 import org.cbioportal.domain.cohort.repository.SampleRepository;
@@ -22,5 +23,14 @@ public class FetchSamplesUseCase {
     }
     SampleFilter.ResolvedStudyAndSamples resolved = sampleFilter.resolveStudyAndSampleIds();
     return sampleRepository.fetchSamples(resolved.studyIds(), resolved.sampleIds(), projection);
+  }
+
+  public Stream<Sample> stream(SampleFilter sampleFilter, ProjectionType projection) {
+    if (sampleFilter.hasSampleListIds()) {
+      return sampleRepository.streamSamplesBySampleListIds(
+          sampleFilter.sampleListIds(), projection);
+    }
+    SampleFilter.ResolvedStudyAndSamples resolved = sampleFilter.resolveStudyAndSampleIds();
+    return sampleRepository.streamSamples(resolved.studyIds(), resolved.sampleIds(), projection);
   }
 }

@@ -1,6 +1,7 @@
 package org.cbioportal.domain.cohort.usecase;
 
 import java.util.List;
+import java.util.stream.Stream;
 import org.cbioportal.domain.cohort.Sample;
 import org.cbioportal.domain.cohort.repository.SampleRepository;
 import org.cbioportal.domain.studyview.StudyViewFilterContext;
@@ -17,5 +18,9 @@ public class GetFilteredSamplesUseCase {
 
   public List<Sample> execute(StudyViewFilterContext studyViewFilterContext) {
     return sampleRepository.getFilteredSamples(studyViewFilterContext);
+  }
+
+  public Stream<Sample> stream(StudyViewFilterContext studyViewFilterContext) {
+    return sampleRepository.streamFilteredSamples(studyViewFilterContext);
   }
 }

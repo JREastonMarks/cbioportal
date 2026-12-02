@@ -1,7 +1,11 @@
 package org.cbioportal.domain.study.usecase;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.common.SortAndSearchCriteria;
@@ -22,6 +26,8 @@ public class GetCancerStudyMetadataUseCase {
           + "and hasPermission(filterObject, 'LIST'))";
 
   private final StudyRepository studyRepository;
+  private final Cache<String, List<CancerStudyMetadata>> studyMetadataCache =
+      Caffeine.newBuilder().expireAfterWrite(60, TimeUnit.SECONDS).maximumSize(32).build();
 
   public GetCancerStudyMetadataUseCase(StudyRepository studyRepository) {
     this.studyRepository = studyRepository;
@@ -29,6 +35,16 @@ public class GetCancerStudyMetadataUseCase {
 
   @PostFilter(READ_OR_LIST_PERMISSION_SPEL)
   public List<CancerStudyMetadata> execute(
+      ProjectionType projectionType, SortAndSearchCriteria sortAndSearchCriteria) {
+    String cacheKey = projectionType + "|" + sortAndSearchCriteria;
+    List<CancerStudyMetadata> cached =
+        studyMetadataCache.get(
+            cacheKey, k -> loadCancerStudyMetadata(projectionType, sortAndSearchCriteria));
+    // Return a mutable copy so Spring Security @PostFilter can remove unauthorized items safely.
+    return new ArrayList<>(cached);
+  }
+
+  private List<CancerStudyMetadata> loadCancerStudyMetadata(
       ProjectionType projectionType, SortAndSearchCriteria sortAndSearchCriteria) {
     List<CancerStudyMetadata> studies =
         switch (projectionType) {
@@ -39,7 +55,7 @@ public class GetCancerStudyMetadataUseCase {
         };
 
     if (projectionType == ProjectionType.META || projectionType == ProjectionType.ID) {
-      return studies;
+      return List.copyOf(studies);
     }
 
     List<ResourceCount> resourceCounts = getResourceCountsForAllStudies(projectionType);
