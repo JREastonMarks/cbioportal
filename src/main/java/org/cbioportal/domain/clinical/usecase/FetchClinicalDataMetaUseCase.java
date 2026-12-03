@@ -15,6 +15,9 @@ public class FetchClinicalDataMetaUseCase {
   }
 
   public int execute(ClinicalDataMultiStudyFilter filter, ClinicalDataType clinicalDataType) {
+    if (!FetchClinicalDataUseCase.hasIdentifiers(filter)) {
+      return 0;
+    }
     return clinicalDataRepository.fetchClinicalDataMeta(
         filter.compositeUniqueIds(),
         filter.attributeIds(),

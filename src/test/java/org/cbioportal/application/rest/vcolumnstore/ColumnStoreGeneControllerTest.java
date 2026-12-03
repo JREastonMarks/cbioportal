@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -84,13 +85,34 @@ class ColumnStoreGeneControllerTest {
 
   @Test
   void geneEndpointsWorkForJdbcAndRepositoryPaths() {
-    assertEquals(1, controller.getAllGenes(null, "SUMMARY", 0, 100).getBody().size());
-    assertEquals(1, controller.getAllGenes("IDH", "SUMMARY", 0, 100).getBody().size());
-    assertEquals(1, controller.fetchGenes(List.of("IDH1"), "HUGO_GENE_SYMBOL").getBody().size());
-    assertEquals(1, controller.fetchGenes(List.of("3417"), "ENTREZ_GENE_ID").getBody().size());
-    assertTrue(controller.fetchGenes(List.of(), "HUGO_GENE_SYMBOL").getBody().isEmpty());
-
     Gene idh1 = new Gene(3417, "IDH1", "protein-coding");
+    when(geneRepository.getGenes(any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        .thenReturn(List.of(idh1));
+    when(geneRepository.getGenesByHugoGeneSymbols(eq(List.of("IDH1")), any()))
+        .thenReturn(List.of(idh1));
+    when(geneRepository.getGenesByEntrezGeneIds(eq(List.of(3417)), any()))
+        .thenReturn(List.of(idh1));
+    var summary = ProjectionType.SUMMARY;
+    var hugo = ColumnStoreGeneController.GeneIdType.HUGO_GENE_SYMBOL;
+    var entrez = ColumnStoreGeneController.GeneIdType.ENTREZ_GENE_ID;
+    assertEquals(
+        1, controller.getAllGenes(null, null, summary, 100, 0, null, "ASC").getBody().size());
+    assertEquals(
+        1,
+        controller
+            .getAllGenes(
+                "IDH", null, summary, 100, 0, ColumnStoreGeneController.GeneSortBy.cytoband, "ASC")
+            .getBody()
+            .size());
+    assertEquals(1, controller.fetchGenes(List.of("IDH1"), hugo, summary).getBody().size());
+    assertEquals(
+        1,
+        controller
+            .fetchGenes(List.of("3417", "x", "99999999999"), entrez, summary)
+            .getBody()
+            .size());
+    assertTrue(controller.fetchGenes(List.of(), hugo, summary).getBody().isEmpty());
+
     when(geneRepository.getGeneByEntrezGeneId(3417)).thenReturn(Optional.of(idh1));
     when(geneRepository.getGenesByHugoGeneSymbol("IDH1")).thenReturn(List.of(idh1));
     when(geneRepository.getGenesByHugoGeneSymbol("MISSING")).thenReturn(List.of());

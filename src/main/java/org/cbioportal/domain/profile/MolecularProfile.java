@@ -12,11 +12,11 @@ public record MolecularProfile(
     ProfileDatatype datatype,
     String name,
     String description,
-    boolean showProfileInAnalysisTab,
+    Boolean showProfileInAnalysisTab,
     Double pivotThreshold,
-    int sortOrder,
+    String sortOrder,
     String genericAssayType,
-    boolean patientLevel,
+    Boolean patientLevel,
     CancerStudyMetadata cancerStudy)
     implements Serializable {
 
@@ -31,11 +31,11 @@ public record MolecularProfile(
         null,
         null,
         null,
-        false,
         null,
-        0,
         null,
-        false,
+        null,
+        null,
+        null,
         null);
   }
 }

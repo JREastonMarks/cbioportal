@@ -11,8 +11,8 @@ public record Sample(
     String patientId,
     Patient patient,
     String studyId,
-    boolean sequenced,
-    boolean copyNumberSegmentPresent,
+    Boolean sequenced,
+    Boolean copyNumberSegmentPresent,
     String uniqueSampleKey,
     String uniquePatientKey)
     implements Serializable {
@@ -20,7 +20,7 @@ public record Sample(
   public static Sample filteredIdOnly(
       int internalId, String sampleId, String patientId, String studyId) {
     return new Sample(
-        internalId, sampleId, null, 0, patientId, null, studyId, false, false, null, null);
+        internalId, sampleId, null, 0, patientId, null, studyId, null, null, null, null);
   }
 
   public static Sample idProjection(
@@ -38,8 +38,8 @@ public record Sample(
         patientId,
         null,
         studyId,
-        false,
-        false,
+        null,
+        null,
         uniqueSampleKey,
         uniquePatientKey);
   }
@@ -61,8 +61,8 @@ public record Sample(
         patientId,
         null,
         studyId,
-        false,
-        false,
+        null,
+        null,
         uniqueSampleKey,
         uniquePatientKey);
   }

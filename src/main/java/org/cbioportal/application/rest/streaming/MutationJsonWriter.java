@@ -113,21 +113,15 @@ public final class MutationJsonWriter {
     writeIfNotNull(gen, F_MUTATION_STATUS, m.mutationStatus());
     writeIfNotNull(gen, F_VALIDATION_STATUS, m.validationStatus());
 
-    gen.writeFieldName(F_TUMOR_ALT_COUNT);
-    gen.writeNumber(m.tumorAltCount());
-    gen.writeFieldName(F_TUMOR_REF_COUNT);
-    gen.writeNumber(m.tumorRefCount());
-    gen.writeFieldName(F_NORMAL_ALT_COUNT);
-    gen.writeNumber(m.normalAltCount());
-    gen.writeFieldName(F_NORMAL_REF_COUNT);
-    gen.writeNumber(m.normalRefCount());
+    writeIntIfNotNull(gen, F_TUMOR_ALT_COUNT, m.tumorAltCount());
+    writeIntIfNotNull(gen, F_TUMOR_REF_COUNT, m.tumorRefCount());
+    writeIntIfNotNull(gen, F_NORMAL_ALT_COUNT, m.normalAltCount());
+    writeIntIfNotNull(gen, F_NORMAL_REF_COUNT, m.normalRefCount());
 
     writeIfNotNull(gen, F_AMINO_ACID_CHANGE, m.aminoAcidChange());
     writeIfNotNull(gen, F_CHR, m.chr());
-    gen.writeFieldName(F_START_POSITION);
-    gen.writeNumber(m.startPosition());
-    gen.writeFieldName(F_END_POSITION);
-    gen.writeNumber(m.endPosition());
+    writeLongIfNotNull(gen, F_START_POSITION, m.startPosition());
+    writeLongIfNotNull(gen, F_END_POSITION, m.endPosition());
 
     writeIfNotNull(gen, F_REFERENCE_ALLELE, m.referenceAllele());
     writeIfNotNull(gen, F_VARIANT_ALLELE, m.tumorSeqAllele());
@@ -137,10 +131,8 @@ public final class MutationJsonWriter {
     writeIfNotNull(gen, F_VARIANT_TYPE, m.variantType());
     writeIfNotNull(gen, F_REFSEQ_MRNA_ID, m.refseqMrnaId());
 
-    gen.writeFieldName(F_PROTEIN_POS_START);
-    gen.writeNumber(m.proteinPosStart());
-    gen.writeFieldName(F_PROTEIN_POS_END);
-    gen.writeNumber(m.proteinPosEnd());
+    writeIntIfNotNull(gen, F_PROTEIN_POS_START, m.proteinPosStart());
+    writeIntIfNotNull(gen, F_PROTEIN_POS_END, m.proteinPosEnd());
 
     writeIfNotNull(gen, F_KEYWORD, m.keyword());
 
@@ -196,6 +188,14 @@ public final class MutationJsonWriter {
   }
 
   private static void writeIntIfNotNull(JsonGenerator gen, SerializedString field, Integer value)
+      throws IOException {
+    if (value != null) {
+      gen.writeFieldName(field);
+      gen.writeNumber(value);
+    }
+  }
+
+  private static void writeLongIfNotNull(JsonGenerator gen, SerializedString field, Long value)
       throws IOException {
     if (value != null) {
       gen.writeFieldName(field);

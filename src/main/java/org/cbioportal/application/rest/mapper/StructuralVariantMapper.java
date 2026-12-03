@@ -23,14 +23,6 @@ public interface StructuralVariantMapper {
       target = "length",
       expression =
           "java(structuralVariant.length() == null ? null : structuralVariant.length().intValue())")
-  @Mapping(
-      target = "dnaSupport",
-      expression =
-          "java(structuralVariant.dnaSupport() == null ? null : structuralVariant.dnaSupport().toString())")
-  @Mapping(
-      target = "rnaSupport",
-      expression =
-          "java(structuralVariant.rnaSupport() == null ? null : structuralVariant.rnaSupport().toString())")
   @Mapping(target = "driverFilterAnn", source = "driverFilterAnnotation")
   @Mapping(target = "driverTiersFilterAnn", source = "driverTiersFilterAnnotation")
   @Mapping(

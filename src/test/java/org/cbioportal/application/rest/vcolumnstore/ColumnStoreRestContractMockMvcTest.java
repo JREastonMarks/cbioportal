@@ -1,6 +1,8 @@
 package org.cbioportal.application.rest.vcolumnstore;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -8,6 +10,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -21,11 +24,17 @@ import org.cbioportal.application.rest.availability.UnavailableStudyIdentifiers;
 import org.cbioportal.domain.clinical.ClinicalData;
 import org.cbioportal.domain.clinical.ClinicalDataType;
 import org.cbioportal.domain.clinical.repository.ClinicalDataRepository;
+import org.cbioportal.domain.clinical.repository.JdbcClinicalDataTableRepository;
+import org.cbioportal.domain.clinical.repository.JdbcClinicalDataTableRepository.TablePage;
+import org.cbioportal.domain.clinical.repository.JdbcClinicalDataTableRepository.TableValue;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
+import org.cbioportal.domain.genomic.moleculardata.FetchMolecularDataUseCase;
 import org.cbioportal.domain.genomic.mutation.usecase.MutationUseCases;
+import org.cbioportal.domain.profile.usecase.MolecularProfileUseCases;
 import org.cbioportal.domain.study.CancerStudyMetadata;
 import org.cbioportal.domain.study.usecase.GetCancerStudyMetadataUseCase;
+import org.cbioportal.domain.studyview.StudyViewService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -149,12 +158,32 @@ class ColumnStoreRestContractMockMvcTest {
         .thenReturn(Stream.empty());
     ColumnStoreMolecularProfileAndMutationController mpController =
         new ColumnStoreMolecularProfileAndMutationController(
-            jdbcClient, mutationUseCases, cnaRepository, new ObjectMapper());
+            jdbcClient,
+            mutationUseCases,
+            cnaRepository,
+            mock(MolecularProfileUseCases.class),
+            mock(FetchMolecularDataUseCase.class),
+            new ObjectMapper());
+
+    StudyViewService studyViewService = mock(StudyViewService.class);
+    JdbcClinicalDataTableRepository tableRepository = mock(JdbcClinicalDataTableRepository.class);
+    when(tableRepository.getPage(any(), anyInt(), anyInt(), any(), any(), anyBoolean()))
+        .thenReturn(
+            new TablePage(
+                Map.of(
+                    1,
+                    List.of(
+                        new TableValue("P01_Pri", "P01", "lgg_ucsf_2014", "CANCER_TYPE", "Glioma"),
+                        new TableValue("P01_Pri", "P01", "lgg_ucsf_2014", "AGE", "28"))),
+                1));
+    ColumnStoreClinicalDataTableController tableController =
+        new ColumnStoreClinicalDataTableController(studyViewService, tableRepository);
 
     mockMvc =
         MockMvcBuilders.standaloneSetup(
                 treatmentController,
                 clinicalTableController,
+                tableController,
                 studyController,
                 portalMetadataController,
                 mpController)
@@ -199,6 +228,7 @@ class ColumnStoreRestContractMockMvcTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"studyIds\":[\"lgg_ucsf_2014\"]}"))
         .andExpect(status().isOk())
+        .andExpect(header().string("total-count", "1"))
         .andExpect(jsonPath("$.byUniqueSampleKey").isMap())
         .andExpect(
             jsonPath("$.byUniqueSampleKey.*.length()").value(org.hamcrest.Matchers.contains(2)));
