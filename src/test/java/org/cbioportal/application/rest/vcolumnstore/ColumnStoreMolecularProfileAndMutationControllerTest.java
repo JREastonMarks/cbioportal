@@ -11,13 +11,17 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.cbioportal.domain.common.CountMeta;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.common.exception.MolecularProfileNotFoundException;
+import org.cbioportal.domain.gene.Gene;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
+import org.cbioportal.domain.genomic.moleculardata.FetchMolecularDataUseCase;
+import org.cbioportal.domain.genomic.moleculardata.NumericGeneMolecularData;
 import org.cbioportal.domain.genomic.mutation.MutationMeta;
 import org.cbioportal.domain.genomic.mutation.MutationMultipleStudyFilter;
 import org.cbioportal.domain.genomic.mutation.SampleMolecularIdentifier;
@@ -30,6 +34,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.web.server.ResponseStatusException;
 
 class ColumnStoreMolecularProfileAndMutationControllerTest {
 
@@ -86,12 +91,6 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
     jdbcClient.sql("CREATE TABLE sample_list_list (list_id INT, sample_id INT)").update();
     jdbcClient.sql("INSERT INTO sample_list_list VALUES (300, 200)").update();
 
-    jdbcClient
-        .sql(
-            "CREATE TABLE genetic_alteration (genetic_profile_id INT, sample_id INT, entrez_gene_id INT, alteration_value VARCHAR(32))")
-        .update();
-    jdbcClient.sql("INSERT INTO genetic_alteration VALUES (10, 200, 3417, '2')").update();
-
     jdbcClient.sql("CREATE TABLE sample_profile (sample_id INT, genetic_profile_id INT)").update();
     jdbcClient.sql("INSERT INTO sample_profile VALUES (200, 10)").update();
 
@@ -146,9 +145,38 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
     when(profileUseCases.getMolecularProfile(eq("missing"), any()))
         .thenThrow(new MolecularProfileNotFoundException("missing"));
 
+    NumericGeneMolecularData datum =
+        new NumericGeneMolecularData(
+            "lgg_ucsf_2014_gistic",
+            "P01_Pri",
+            "P01",
+            "lgg_ucsf_2014",
+            3417,
+            null,
+            new BigDecimal("2"));
+    FetchMolecularDataUseCase molecularData = mock(FetchMolecularDataUseCase.class);
+    when(molecularData.fetchInProfile(any(), any(), any(), any(), eq(false)))
+        .thenReturn(List.of(datum));
+    when(molecularData.fetchInProfiles(any(), any(), any(), eq(true)))
+        .thenReturn(
+            List.of(
+                new NumericGeneMolecularData(
+                    "lgg_ucsf_2014_gistic",
+                    "P01_Pri",
+                    "P01",
+                    "lgg_ucsf_2014",
+                    3417,
+                    new Gene(3417, "IDH1", "protein-coding"),
+                    new BigDecimal("2"))));
+
     controller =
         new ColumnStoreMolecularProfileAndMutationController(
-            jdbcClient, mutationUseCases, cnaRepository, profileUseCases, new ObjectMapper());
+            jdbcClient,
+            mutationUseCases,
+            cnaRepository,
+            profileUseCases,
+            molecularData,
+            new ObjectMapper());
   }
 
   @Test
@@ -245,45 +273,41 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
             .value());
 
     var molData =
-        controller.getMolecularDataInProfile("lgg_ucsf_2014_mutations", null, 3417, "SUMMARY");
+        controller.getMolecularDataInProfile(
+            "lgg_ucsf_2014_gistic", "lgg_ucsf_2014_all", 3417, ProjectionType.SUMMARY);
     assertEquals(200, molData.getStatusCode().value());
     assertEquals(1, molData.getBody().size());
-    assertEquals("P01_Pri", molData.getBody().get(0).get("sampleId"));
-    assertEquals(3417, molData.getBody().get(0).get("entrezGeneId"));
-    assertEquals("2", molData.getBody().get(0).get("value"));
+    assertEquals("P01_Pri", molData.getBody().get(0).sampleId());
+    assertEquals(3417, molData.getBody().get(0).entrezGeneId());
+    assertEquals(new BigDecimal("2"), molData.getBody().get(0).value());
+    assertEquals(null, molData.getBody().get(0).gene());
 
     var multiMolData =
         controller.fetchMolecularDataMultiProfile(
             new MutationMultipleStudyFilter(
-                List.of(new SampleMolecularIdentifier("lgg_ucsf_2014_mutations", "P01_Pri")),
+                List.of(new SampleMolecularIdentifier("lgg_ucsf_2014_gistic", "P01_Pri")),
                 null,
                 List.of(3417)),
-            "SUMMARY");
-    assertEquals(200, multiMolData.getStatusCode().value());
+            ProjectionType.DETAILED);
     assertEquals(1, multiMolData.getBody().size());
-    assertEquals("P01_Pri", multiMolData.getBody().get(0).get("sampleId"));
-    assertEquals(3417, multiMolData.getBody().get(0).get("entrezGeneId"));
-    assertEquals("2", multiMolData.getBody().get(0).get("value"));
+    assertEquals("IDH1", multiMolData.getBody().get(0).gene().hugoGeneSymbol());
 
-    assertTrue(controller.fetchMolecularDataMultiProfile(null, "SUMMARY").getBody().isEmpty());
-    assertTrue(
-        controller
-            .fetchMolecularDataMultiProfile(
-                new MutationMultipleStudyFilter(null, List.of("mp1", "mp2"), null), "SUMMARY")
-            .getBody()
-            .isEmpty());
-
-    var fetchedMolData =
+    var meta =
         controller.fetchMolecularDataInProfile(
-            "lgg_ucsf_2014_mutations",
-            new ColumnStoreMolecularProfileAndMutationController.MutationFilter(
+            "lgg_ucsf_2014_gistic",
+            new ColumnStoreMolecularProfileAndMutationController.MolecularDataFilter(
                 null, List.of("P01_Pri"), List.of(3417)),
-            "SUMMARY");
-    assertEquals(200, fetchedMolData.getStatusCode().value());
-    assertEquals(1, fetchedMolData.getBody().size());
-    assertEquals("P01_Pri", fetchedMolData.getBody().get(0).get("sampleId"));
-    assertEquals(3417, fetchedMolData.getBody().get(0).get("entrezGeneId"));
-    assertEquals("2", fetchedMolData.getBody().get(0).get("value"));
+            ProjectionType.META);
+    assertEquals("1", meta.getHeaders().getFirst("total-count"));
+
+    assertThrows(
+        ResponseStatusException.class,
+        () ->
+            controller.fetchMolecularDataInProfile(
+                "lgg_ucsf_2014_gistic",
+                new ColumnStoreMolecularProfileAndMutationController.MolecularDataFilter(
+                    "lgg_ucsf_2014_all", List.of("P01_Pri"), List.of(3417)),
+                ProjectionType.SUMMARY));
 
     assertTrue(controller.fetchVariantCounts("lgg_ucsf_2014_mutations", null).getBody().isEmpty());
     assertTrue(

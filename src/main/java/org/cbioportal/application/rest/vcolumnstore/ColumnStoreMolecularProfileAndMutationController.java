@@ -6,14 +6,19 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.cbioportal.application.rest.mapper.DiscreteCopyNumberDataMapper;
+import org.cbioportal.application.rest.mapper.GeneMapper;
 import org.cbioportal.application.rest.mapper.MolecularProfileMapper;
 import org.cbioportal.application.rest.response.DiscreteCopyNumberDataDTO;
 import org.cbioportal.application.rest.response.MolecularProfileDTO;
+import org.cbioportal.application.rest.response.NumericGeneMolecularDataDTO;
 import org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil;
 import org.cbioportal.application.rest.streaming.MutationJsonWriter;
 import org.cbioportal.domain.common.CountMeta;
 import org.cbioportal.domain.common.ProjectionType;
+import org.cbioportal.domain.common.StudyTokenUtils;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
+import org.cbioportal.domain.genomic.moleculardata.FetchMolecularDataUseCase;
+import org.cbioportal.domain.genomic.moleculardata.NumericGeneMolecularData;
 import org.cbioportal.domain.genomic.mutation.MutationMeta;
 import org.cbioportal.domain.genomic.mutation.MutationMultipleStudyFilter;
 import org.cbioportal.domain.genomic.mutation.MutationQueryOptions;
@@ -44,6 +49,7 @@ public class ColumnStoreMolecularProfileAndMutationController {
   private final MutationUseCases mutationUseCases;
   private final CnaRepository cnaRepository;
   private final MolecularProfileUseCases molecularProfileUseCases;
+  private final FetchMolecularDataUseCase fetchMolecularDataUseCase;
   private final ObjectMapper objectMapper;
 
   public ColumnStoreMolecularProfileAndMutationController(
@@ -51,8 +57,10 @@ public class ColumnStoreMolecularProfileAndMutationController {
       MutationUseCases mutationUseCases,
       CnaRepository cnaRepository,
       MolecularProfileUseCases molecularProfileUseCases,
+      FetchMolecularDataUseCase fetchMolecularDataUseCase,
       ObjectMapper objectMapper) {
     this.jdbcClient = jdbcClient;
+    this.fetchMolecularDataUseCase = fetchMolecularDataUseCase;
     this.molecularProfileUseCases = molecularProfileUseCases;
     this.mutationUseCases = mutationUseCases;
     this.cnaRepository = cnaRepository;
@@ -341,108 +349,96 @@ public class ColumnStoreMolecularProfileAndMutationController {
   @GetMapping(
       value = "/molecular-profiles/{molecularProfileId}/molecular-data",
       produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List<Map<String, Object>>> getMolecularDataInProfile(
+  public ResponseEntity<List<NumericGeneMolecularDataDTO>> getMolecularDataInProfile(
       @PathVariable String molecularProfileId,
-      @RequestParam(required = false) String sampleListId,
-      @RequestParam(required = false) Integer entrezGeneId,
-      @RequestParam(defaultValue = "SUMMARY") String projection) {
-    MutationFilter filter =
-        new MutationFilter(sampleListId, null, entrezGeneId != null ? List.of(entrezGeneId) : null);
-    return fetchMolecularDataInProfile(molecularProfileId, filter, projection);
+      @RequestParam String sampleListId,
+      @RequestParam Integer entrezGeneId,
+      @RequestParam(defaultValue = "SUMMARY") ProjectionType projection) {
+    return molecularDataResponse(
+        fetchMolecularDataUseCase.fetchInProfile(
+            molecularProfileId,
+            sampleListId,
+            null,
+            List.of(entrezGeneId),
+            projection == ProjectionType.DETAILED),
+        projection);
   }
+
+  /** Molecular data of one profile: sampleListId or sampleIds, not both. */
+  public record MolecularDataFilter(
+      String sampleListId, List<String> sampleIds, List<Integer> entrezGeneIds) {}
 
   @PostMapping(
       value = "/molecular-profiles/{molecularProfileId}/molecular-data/fetch",
       consumes = MediaType.APPLICATION_JSON_VALUE,
       produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List<Map<String, Object>>> fetchMolecularDataInProfile(
+  public ResponseEntity<List<NumericGeneMolecularDataDTO>> fetchMolecularDataInProfile(
       @PathVariable String molecularProfileId,
-      @RequestBody(required = false) MutationFilter filter,
-      @RequestParam(defaultValue = "SUMMARY") String projection) {
-    StringBuilder sql =
-        new StringBuilder(
-            """
-            SELECT
-                gp.stable_id AS molecular_profile_id,
-                s.stable_id AS sample_id,
-                p.stable_id AS patient_id,
-                cs.cancer_study_identifier AS study_id,
-                ga.entrez_gene_id,
-                ga.alteration_value AS value
-            FROM genetic_alteration ga
-            INNER JOIN genetic_profile gp ON ga.genetic_profile_id = gp.genetic_profile_id
-            INNER JOIN sample s ON ga.sample_id = s.internal_id
-            INNER JOIN patient p ON s.patient_id = p.internal_id
-            INNER JOIN cancer_study cs ON p.cancer_study_id = cs.cancer_study_id
-            WHERE gp.stable_id = :profileId
-            """);
-    Map<String, Object> params = new LinkedHashMap<>();
-    params.put("profileId", molecularProfileId);
-    if (filter != null && filter.entrezGeneIds() != null && !filter.entrezGeneIds().isEmpty()) {
-      sql.append(" AND ga.entrez_gene_id IN (:geneIds)");
-      params.put("geneIds", filter.entrezGeneIds());
+      @RequestBody MolecularDataFilter filter,
+      @RequestParam(defaultValue = "SUMMARY") ProjectionType projection) {
+    if ((filter.sampleListId() == null) == (filter.sampleIds() == null)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "Either sampleListId or sampleIds must be present");
     }
-    if (filter != null && filter.sampleIds() != null && !filter.sampleIds().isEmpty()) {
-      sql.append(" AND s.stable_id IN (:sampleIds)");
-      params.put("sampleIds", filter.sampleIds());
-    }
-    sql.append(" LIMIT 10000");
-    try {
-      List<Map<String, Object>> list =
-          jdbcClient
-              .sql(sql.toString())
-              .params(params)
-              .query(
-                  (rs, rowNum) -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("molecularProfileId", rs.getString("molecular_profile_id"));
-                    m.put("sampleId", rs.getString("sample_id"));
-                    m.put("patientId", rs.getString("patient_id"));
-                    m.put("studyId", rs.getString("study_id"));
-                    m.put("entrezGeneId", rs.getInt("entrez_gene_id"));
-                    m.put("value", rs.getObject("value"));
-                    return m;
-                  })
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    return molecularDataResponse(
+        fetchMolecularDataUseCase.fetchInProfile(
+            molecularProfileId,
+            filter.sampleListId(),
+            filter.sampleIds(),
+            filter.entrezGeneIds(),
+            projection == ProjectionType.DETAILED),
+        projection);
   }
 
   @PostMapping(
       value = "/molecular-data/fetch",
       consumes = MediaType.APPLICATION_JSON_VALUE,
       produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List<Map<String, Object>>> fetchMolecularDataMultiProfile(
-      @RequestBody(required = false) MutationMultipleStudyFilter filter,
-      @RequestParam(defaultValue = "SUMMARY") String projection) {
-    if (filter == null
-        || (!filter.hasMolecularProfileIds()
-            && (filter.sampleMolecularIdentifiers() == null
-                || filter.sampleMolecularIdentifiers().isEmpty()))) {
-      return ResponseEntity.ok(Collections.emptyList());
+  public ResponseEntity<List<NumericGeneMolecularDataDTO>> fetchMolecularDataMultiProfile(
+      @RequestBody MutationMultipleStudyFilter filter,
+      @RequestParam(defaultValue = "SUMMARY") ProjectionType projection) {
+    if ((filter.molecularProfileIds() == null) == (filter.sampleMolecularIdentifiers() == null)) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST,
+          "Either molecularProfileIds or sampleMolecularIdentifiers must be present");
     }
-    List<String> profileIds =
-        filter.hasMolecularProfileIds()
-            ? filter.molecularProfileIds()
-            : filter.sampleMolecularIdentifiers().stream()
-                .map(SampleMolecularIdentifier::molecularProfileId)
-                .distinct()
-                .toList();
-    if (profileIds.size() == 1) {
-      List<String> sampleIds =
-          filter.sampleMolecularIdentifiers() != null
-              ? filter.sampleMolecularIdentifiers().stream()
-                  .map(SampleMolecularIdentifier::sampleId)
-                  .toList()
-              : null;
-      return fetchMolecularDataInProfile(
-          profileIds.get(0),
-          new MutationFilter(null, sampleIds, filter.entrezGeneIds()),
-          projection);
+    boolean detailed = projection == ProjectionType.DETAILED;
+    List<NumericGeneMolecularData> data =
+        filter.molecularProfileIds() != null
+            ? fetchMolecularDataUseCase.fetchInProfiles(
+                filter.molecularProfileIds(), null, filter.entrezGeneIds(), detailed)
+            : fetchMolecularDataUseCase.fetchInProfiles(
+                filter.sampleMolecularIdentifiers().stream()
+                    .map(SampleMolecularIdentifier::molecularProfileId)
+                    .toList(),
+                filter.sampleMolecularIdentifiers().stream()
+                    .map(SampleMolecularIdentifier::sampleId)
+                    .toList(),
+                filter.entrezGeneIds(),
+                detailed);
+    return molecularDataResponse(data, projection);
+  }
+
+  private static ResponseEntity<List<NumericGeneMolecularDataDTO>> molecularDataResponse(
+      List<NumericGeneMolecularData> data, ProjectionType projection) {
+    if (projection == ProjectionType.META) {
+      return metaResponse(new CountMeta(data.size()));
     }
-    return ResponseEntity.ok(Collections.emptyList());
+    return ResponseEntity.ok(
+        data.stream()
+            .map(
+                d ->
+                    new NumericGeneMolecularDataDTO(
+                        StudyTokenUtils.calculateBase64(d.sampleId(), d.studyId()),
+                        StudyTokenUtils.calculateBase64(d.patientId(), d.studyId()),
+                        d.entrezGeneId(),
+                        d.gene() == null ? null : GeneMapper.INSTANCE.toGeneDTO(d.gene()),
+                        d.molecularProfileId(),
+                        d.sampleId(),
+                        d.patientId(),
+                        d.studyId(),
+                        d.value()))
+            .toList());
   }
 
   public record VariantCountIdentifier(Integer entrezGeneId, String keyword) {}

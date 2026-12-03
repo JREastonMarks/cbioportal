@@ -23,6 +23,7 @@ import org.cbioportal.domain.clinical.ClinicalDataType;
 import org.cbioportal.domain.clinical.repository.ClinicalDataRepository;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
+import org.cbioportal.domain.genomic.moleculardata.FetchMolecularDataUseCase;
 import org.cbioportal.domain.genomic.mutation.usecase.MutationUseCases;
 import org.cbioportal.domain.profile.usecase.MolecularProfileUseCases;
 import org.cbioportal.domain.study.CancerStudyMetadata;
@@ -134,6 +135,7 @@ class ColumnStoreRestContractMockMvcTest {
             mutationUseCases,
             cnaRepository,
             mock(MolecularProfileUseCases.class),
+            mock(FetchMolecularDataUseCase.class),
             new ObjectMapper());
 
     mockMvc =
