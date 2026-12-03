@@ -52,8 +52,8 @@ public class JdbcStructuralVariantRepository implements StructuralVariantReposit
             rs.getString(22), // 22: site2_description
             rs.getString(23), // 23: site2_effect_on_frame
             rs.getString(24), // 24: ncbi_build
-            getNullableBoolean(rs, 25), // 25: dna_support
-            getNullableBoolean(rs, 26), // 26: rna_support
+            rs.getString(25), // 25: dna_support
+            rs.getString(26), // 26: rna_support
             getNullableInt(rs, 27), // 27: normal_read_count
             getNullableInt(rs, 28), // 28: tumor_read_count
             getNullableInt(rs, 29), // 29: normal_variant_count
@@ -215,11 +215,6 @@ public class JdbcStructuralVariantRepository implements StructuralVariantReposit
 
   private static Long getNullableLong(ResultSet rs, int index) throws SQLException {
     long val = rs.getLong(index);
-    return rs.wasNull() ? null : val;
-  }
-
-  private static Boolean getNullableBoolean(ResultSet rs, int index) throws SQLException {
-    boolean val = rs.getBoolean(index);
     return rs.wasNull() ? null : val;
   }
 }
