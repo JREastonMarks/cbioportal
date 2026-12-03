@@ -1,18 +1,25 @@
 package org.cbioportal.application.rest.vcolumnstore;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.cbioportal.application.rest.mapper.GeneMapper;
 import org.cbioportal.application.rest.mapper.GenePanelMapper;
+import org.cbioportal.application.rest.response.GeneDTO;
 import org.cbioportal.application.rest.response.GenesetDTO;
 import org.cbioportal.application.rest.response.GenesetVersionDTO;
+import org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.gene.Gene;
 import org.cbioportal.domain.gene.GenePanelData;
 import org.cbioportal.domain.gene.repository.GenePanelRepository;
 import org.cbioportal.domain.gene.repository.GeneRepository;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -41,72 +48,47 @@ public class ColumnStoreGeneController {
     this.genePanelRepository = genePanelRepository;
   }
 
-  public record GeneDTO(
-      Integer entrezGeneId,
-      String hugoGeneSymbol,
-      String type,
-      Integer geneticEntityId,
-      String cytoband,
-      Integer length) {}
-
   public record GenePanelDTO(
       String genePanelId, String description, List<GenePanelToGeneDTO> genes) {}
 
   public record GenePanelToGeneDTO(Integer entrezGeneId, String hugoGeneSymbol) {}
 
+  /** The sort fields of master's GET /genes; anything else is a 400. */
+  public enum GeneSortBy {
+    entrezGeneId,
+    hugoGeneSymbol,
+    type,
+    cytoband,
+    length
+  }
+
+  public enum GeneIdType {
+    ENTREZ_GENE_ID,
+    HUGO_GENE_SYMBOL
+  }
+
   @GetMapping(value = "/genes", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<GeneDTO>> getAllGenes(
       @RequestParam(required = false) String keyword,
       @RequestParam(required = false) String alias,
+      @RequestParam(defaultValue = "SUMMARY") ProjectionType projection,
+      @RequestParam(defaultValue = "10000000") int pageSize,
       @RequestParam(defaultValue = "0") int pageNumber,
-      @RequestParam(defaultValue = "10000000") int pageSize) {
-
-    StringBuilder sql =
-        new StringBuilder(
-            """
-            SELECT
-                entrez_gene_id,
-                hugo_gene_symbol,
-                type,
-                genetic_entity_id,
-                cytoband,
-                length
-            FROM gene
-            WHERE 1=1
-            """);
-
-    if (keyword != null && !keyword.isBlank()) {
-      sql.append(" AND hugo_gene_symbol LIKE :keyword");
+      @RequestParam(required = false) GeneSortBy sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
+    if (projection == ProjectionType.META) {
+      return totalCount(geneRepository.getMetaGenes(keyword, alias).totalCount());
     }
-    sql.append(" ORDER BY entrez_gene_id ASC LIMIT :limit OFFSET :offset");
-
-    try {
-      var spec =
-          jdbcClient
-              .sql(sql.toString())
-              .param("limit", pageSize)
-              .param("offset", pageNumber * pageSize);
-
-      if (keyword != null && !keyword.isBlank()) {
-        spec.param("keyword", "%" + keyword + "%");
-      }
-
-      List<GeneDTO> genes =
-          spec.query(
-                  (rs, rowNum) ->
-                      new GeneDTO(
-                          rs.getObject("entrez_gene_id", Integer.class),
-                          rs.getString("hugo_gene_symbol"),
-                          rs.getString("type"),
-                          rs.getObject("genetic_entity_id", Integer.class),
-                          rs.getString("cytoband"),
-                          rs.getObject("length", Integer.class)))
-              .list();
-
-      return ResponseEntity.ok(genes);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    List<Gene> genes =
+        geneRepository.getGenes(
+            keyword,
+            alias,
+            projection,
+            pageSize,
+            pageNumber,
+            sortBy == null ? null : sortBy.name(),
+            direction);
+    return ResponseEntity.ok(genes.stream().map(GeneMapper.INSTANCE::toGeneDTO).toList());
   }
 
   @PostMapping(
@@ -115,55 +97,61 @@ public class ColumnStoreGeneController {
       produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<GeneDTO>> fetchGenes(
       @RequestBody(required = false) List<String> geneIds,
-      @RequestParam(defaultValue = "ENTREZ_GENE_ID") String geneIdType) {
-
-    if (geneIds == null || geneIds.isEmpty()) {
-      return ResponseEntity.ok(Collections.emptyList());
+      @RequestParam(defaultValue = "ENTREZ_GENE_ID") GeneIdType geneIdType,
+      @RequestParam(defaultValue = "SUMMARY") ProjectionType projection) {
+    List<String> ids = geneIds == null ? List.of() : geneIds;
+    if (geneIdType == GeneIdType.ENTREZ_GENE_ID) {
+      List<Integer> entrezGeneIds =
+          ids.stream()
+              .map(ColumnStoreGeneController::parseIntOrNull)
+              .filter(Objects::nonNull)
+              .toList();
+      if (projection == ProjectionType.META) {
+        return totalCount(geneRepository.getMetaGenesByEntrezGeneIds(entrezGeneIds).totalCount());
+      }
+      return ResponseEntity.ok(
+          toUniqueSymbolDtos(geneRepository.getGenesByEntrezGeneIds(entrezGeneIds, projection)));
     }
+    if (projection == ProjectionType.META) {
+      return totalCount(geneRepository.getMetaGenesByHugoGeneSymbols(ids).totalCount());
+    }
+    return ResponseEntity.ok(
+        toUniqueSymbolDtos(geneRepository.getGenesByHugoGeneSymbols(ids, projection)));
+  }
 
-    boolean isHugo = "HUGO_GENE_SYMBOL".equalsIgnoreCase(geneIdType);
-    String column = isHugo ? "hugo_gene_symbol" : "entrez_gene_id";
+  /**
+   * Leaves out symbols that belong to more than one gene and sorts by symbol, as master's
+   * GeneService.fetchGenes does.
+   */
+  private static List<GeneDTO> toUniqueSymbolDtos(List<Gene> genes) {
+    Map<String, List<Gene>> bySymbol = new LinkedHashMap<>();
+    for (Gene gene : genes) {
+      bySymbol.computeIfAbsent(gene.hugoGeneSymbol(), k -> new ArrayList<>()).add(gene);
+    }
+    return bySymbol.values().stream()
+        .filter(group -> group.size() == 1)
+        .map(group -> group.get(0))
+        .sorted(Comparator.comparing(Gene::hugoGeneSymbol))
+        .map(GeneMapper.INSTANCE::toGeneDTO)
+        .toList();
+  }
 
-    String sql =
-        String.format(
-            """
-            SELECT
-                entrez_gene_id,
-                hugo_gene_symbol,
-                type,
-                genetic_entity_id,
-                cytoband,
-                length
-            FROM gene
-            WHERE %s IN (:geneIds)
-            """,
-            column);
-
+  private static Integer parseIntOrNull(String id) {
     try {
-      List<GeneDTO> genes =
-          jdbcClient
-              .sql(sql)
-              .param("geneIds", geneIds)
-              .query(
-                  (rs, rowNum) ->
-                      new GeneDTO(
-                          rs.getObject("entrez_gene_id", Integer.class),
-                          rs.getString("hugo_gene_symbol"),
-                          rs.getString("type"),
-                          rs.getObject("genetic_entity_id", Integer.class),
-                          rs.getString("cytoband"),
-                          rs.getObject("length", Integer.class)))
-              .list();
-
-      return ResponseEntity.ok(genes);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+      return id == null ? null : Integer.valueOf(id);
+    } catch (NumberFormatException e) {
+      return null;
     }
   }
 
+  private static <T> ResponseEntity<T> totalCount(long count) {
+    HttpHeaders headers = new HttpHeaders();
+    headers.add(JsonStreamingResponseUtil.TOTAL_COUNT_HEADER, String.valueOf(count));
+    return new ResponseEntity<>(headers, HttpStatus.OK);
+  }
+
   @GetMapping(value = "/genes/{geneId}", produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<org.cbioportal.application.rest.response.GeneDTO> getGene(
-      @PathVariable String geneId) {
+  public ResponseEntity<GeneDTO> getGene(@PathVariable String geneId) {
     if (geneId.matches("\\d+")) {
       return geneRepository
           .getGeneByEntrezGeneId(Integer.parseInt(geneId))
