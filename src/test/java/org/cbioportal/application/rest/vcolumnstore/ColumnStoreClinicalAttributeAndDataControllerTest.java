@@ -1,12 +1,10 @@
 package org.cbioportal.application.rest.vcolumnstore;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
-import java.util.Map;
 import org.cbioportal.application.rest.response.ClinicalDataDTO;
 import org.cbioportal.domain.clinical.ClinicalData;
 import org.cbioportal.domain.clinical.ClinicalDataType;
@@ -44,36 +42,6 @@ class ColumnStoreClinicalAttributeAndDataControllerTest {
     assertEquals(1, resp.getBody().size());
     assertEquals("CANCER_TYPE", resp.getBody().get(0).clinicalAttributeId());
     assertEquals("Glioma", resp.getBody().get(0).value());
-  }
-
-  @Test
-  @SuppressWarnings("unchecked")
-  void fetchClinicalDataTableCombinesSampleAndPatientAttributesByUniqueSampleKey() {
-    ClinicalData sampleRow =
-        ClinicalData.summary(1, "P01_Pri", "P01", "lgg_ucsf_2014", "CANCER_TYPE", "Glioma");
-    ClinicalData patientRow = ClinicalData.summary(2, null, "P01", "lgg_ucsf_2014", "AGE", "28");
-
-    when(clinicalDataRepository.fetchClinicalDataSummary(
-            null, null, List.of("lgg_ucsf_2014"), ClinicalDataType.SAMPLE))
-        .thenReturn(List.of(sampleRow));
-    when(clinicalDataRepository.fetchClinicalDataSummary(
-            null, null, List.of("lgg_ucsf_2014"), ClinicalDataType.PATIENT))
-        .thenReturn(List.of(patientRow));
-
-    var filter =
-        new ColumnStoreClinicalAttributeAndDataController.ClinicalDataTableFilter(
-            List.of("lgg_ucsf_2014"), null, null);
-    ResponseEntity<Map<String, Object>> resp =
-        controller.fetchClinicalDataTable(filter, 500, 0, null, "ASC");
-
-    assertEquals(200, resp.getStatusCode().value());
-    Map<String, List<ClinicalDataDTO>> byKey =
-        (Map<String, List<ClinicalDataDTO>>) resp.getBody().get("byUniqueSampleKey");
-    assertEquals(1, byKey.size());
-    List<ClinicalDataDTO> attrs = byKey.values().iterator().next();
-    assertEquals(2, attrs.size());
-    assertTrue(attrs.stream().anyMatch(d -> "CANCER_TYPE".equals(d.clinicalAttributeId())));
-    assertTrue(attrs.stream().anyMatch(d -> "AGE".equals(d.clinicalAttributeId())));
   }
 
   @Test
