@@ -24,6 +24,7 @@ import org.cbioportal.domain.clinical.repository.ClinicalDataRepository;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
 import org.cbioportal.domain.genomic.mutation.usecase.MutationUseCases;
+import org.cbioportal.domain.profile.usecase.MolecularProfileUseCases;
 import org.cbioportal.domain.study.CancerStudyMetadata;
 import org.cbioportal.domain.study.usecase.GetCancerStudyMetadataUseCase;
 import org.junit.jupiter.api.BeforeEach;
@@ -129,7 +130,11 @@ class ColumnStoreRestContractMockMvcTest {
         .thenReturn(Stream.empty());
     ColumnStoreMolecularProfileAndMutationController mpController =
         new ColumnStoreMolecularProfileAndMutationController(
-            jdbcClient, mutationUseCases, cnaRepository, new ObjectMapper());
+            jdbcClient,
+            mutationUseCases,
+            cnaRepository,
+            mock(MolecularProfileUseCases.class),
+            new ObjectMapper());
 
     mockMvc =
         MockMvcBuilders.standaloneSetup(

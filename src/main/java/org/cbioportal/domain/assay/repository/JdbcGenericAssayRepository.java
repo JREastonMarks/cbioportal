@@ -26,17 +26,6 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class JdbcGenericAssayRepository implements GenericAssayRepository {
 
-  private static int parseSortOrder(String raw) {
-    if (raw == null || raw.isBlank()) {
-      return 0;
-    }
-    try {
-      return Integer.parseInt(raw.trim());
-    } catch (NumberFormatException e) {
-      return 0;
-    }
-  }
-
   private static Map<String, String> extractStringMap(Object rawColumnValue) {
     if (rawColumnValue instanceof Map<?, ?> rawMap && !rawMap.isEmpty()) {
       Map<String, String> converted = new LinkedHashMap<>(rawMap.size());
@@ -67,7 +56,7 @@ public class JdbcGenericAssayRepository implements GenericAssayRepository {
             rs.getString(8), // 8: description
             rs.getBoolean(9), // 9: show_profile_in_analysis_tab
             pivotThreshold,
-            parseSortOrder(rs.getString(11)), // 11: sort_order
+            rs.getString(11), // 11: sort_order
             rs.getString(12), // 12: generic_assay_type
             rs.getBoolean(13), // 13: patient_level
             null);
@@ -86,7 +75,7 @@ public class JdbcGenericAssayRepository implements GenericAssayRepository {
               null,
               false,
               null,
-              0,
+              null,
               null,
               false,
               null);

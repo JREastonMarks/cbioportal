@@ -1,8 +1,11 @@
 package org.cbioportal.application.rest.vcolumnstore;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -13,11 +16,16 @@ import java.util.UUID;
 import java.util.stream.Stream;
 import org.cbioportal.domain.common.CountMeta;
 import org.cbioportal.domain.common.ProjectionType;
+import org.cbioportal.domain.common.exception.MolecularProfileNotFoundException;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
 import org.cbioportal.domain.genomic.mutation.MutationMeta;
 import org.cbioportal.domain.genomic.mutation.MutationMultipleStudyFilter;
 import org.cbioportal.domain.genomic.mutation.SampleMolecularIdentifier;
 import org.cbioportal.domain.genomic.mutation.usecase.MutationUseCases;
+import org.cbioportal.domain.profile.AlterationType;
+import org.cbioportal.domain.profile.MolecularProfile;
+import org.cbioportal.domain.profile.ProfileDatatype;
+import org.cbioportal.domain.profile.usecase.MolecularProfileUseCases;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -112,27 +120,65 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
     when(cnaRepository.streamDiscreteCopyNumbersBySampleIds(any(), any(), any(), any(), any()))
         .thenReturn(Stream.empty());
 
+    MolecularProfile profile =
+        new MolecularProfile(
+            10,
+            "lgg_ucsf_2014_mutations",
+            1,
+            "lgg_ucsf_2014",
+            AlterationType.MUTATION_EXTENDED,
+            ProfileDatatype.MAF,
+            "Mutations",
+            "Desc",
+            true,
+            null,
+            null,
+            null,
+            false,
+            null);
+    MolecularProfileUseCases profileUseCases = mock(MolecularProfileUseCases.class);
+    when(profileUseCases.getAllMolecularProfilesInStudies(
+            any(), any(), anyInt(), anyInt(), any(), any()))
+        .thenReturn(List.of(profile));
+    when(profileUseCases.fetchMolecularProfiles(any(), any())).thenReturn(List.of(profile));
+    when(profileUseCases.getMolecularProfile(eq("lgg_ucsf_2014_mutations"), any()))
+        .thenReturn(profile);
+    when(profileUseCases.getMolecularProfile(eq("missing"), any()))
+        .thenThrow(new MolecularProfileNotFoundException("missing"));
+
     controller =
         new ColumnStoreMolecularProfileAndMutationController(
-            jdbcClient, mutationUseCases, cnaRepository, new ObjectMapper());
+            jdbcClient, mutationUseCases, cnaRepository, profileUseCases, new ObjectMapper());
   }
 
   @Test
   void molecularProfileEndpointsWork() {
-    assertEquals(1, controller.getAllMolecularProfiles(null).getBody().size());
-    assertEquals(1, controller.getMolecularProfilesInStudy("lgg_ucsf_2014").getBody().size());
+    var asc = ColumnStoreMolecularProfileAndMutationController.Direction.ASC;
+    assertEquals(
+        1,
+        controller
+            .getAllMolecularProfiles(ProjectionType.SUMMARY, 0, 0, null, asc)
+            .getBody()
+            .size());
+    assertEquals(
+        1,
+        controller
+            .getMolecularProfilesInStudy("lgg_ucsf_2014", ProjectionType.SUMMARY, 0, 0, null, asc)
+            .getBody()
+            .size());
     assertEquals(
         1,
         controller
             .fetchMolecularProfilesPost(
                 new ColumnStoreMolecularProfileAndMutationController.MolecularProfileFilter(
-                    List.of("lgg_ucsf_2014"), List.of("lgg_ucsf_2014_mutations")),
-                "SUMMARY")
+                    List.of("lgg_ucsf_2014"), null),
+                ProjectionType.SUMMARY)
             .getBody()
             .size());
     assertEquals(
-        200, controller.getMolecularProfile("lgg_ucsf_2014_mutations").getStatusCode().value());
-    assertEquals(404, controller.getMolecularProfile("missing").getStatusCode().value());
+        "MAF", controller.getMolecularProfile("lgg_ucsf_2014_mutations").getBody().datatype());
+    assertThrows(
+        MolecularProfileNotFoundException.class, () -> controller.getMolecularProfile("missing"));
   }
 
   @Test
