@@ -5,6 +5,8 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
@@ -301,16 +303,26 @@ public class DataBinHelper {
     Map<Range<BigDecimal>, DataBin> rangeMap =
         dataBins.stream().collect(Collectors.toMap(DataBinHelper::calcRange, b -> b));
 
-    // TODO complexity here is O(n x m), find a better way to do this
+    // each distinct value is checked once against each bin and counted as often as it occurs
+    Map<BigDecimal, Integer> valueCounts = countValues(values);
     for (Range<BigDecimal> range : rangeMap.keySet()) {
-      for (BigDecimal value : values) {
+      for (Map.Entry<BigDecimal, Integer> value : valueCounts.entrySet()) {
         // check if the value falls within the data bin range
-        if (range != null && range.contains(value)) {
+        if (range != null && range.contains(value.getKey())) {
           DataBin dataBin = rangeMap.get(range);
-          dataBin.setCount(dataBin.getCount() + 1);
+          dataBin.setCount(dataBin.getCount() + value.getValue());
         }
       }
     }
+  }
+
+  /** How often each value occurs. */
+  public static Map<BigDecimal, Integer> countValues(List<BigDecimal> values) {
+    Map<BigDecimal, Integer> counts = new LinkedHashMap<>();
+    for (BigDecimal value : values) {
+      counts.merge(value, 1, Integer::sum);
+    }
+    return counts;
   }
 
   public static Range<BigDecimal> calcRange(DataBin dataBin) {
@@ -433,9 +445,10 @@ public class DataBinHelper {
       List<BigDecimal> numericalValues,
       List<Range<BigDecimal>> rangeValues) {
     List<DataBin> distinctBins = new ArrayList<>();
+    List<BigDecimal> uniqueValues = new ArrayList<>(new LinkedHashSet<>(numericalValues));
 
     for (DataBin bin : dataBins) {
-      Set<BigDecimal> distinctValues = findDistinctValues(bin, numericalValues);
+      Set<BigDecimal> distinctValues = findDistinctValues(bin, uniqueValues);
       Set<Range<BigDecimal>> distinctRanges = findDistinctSpecialRanges(bin, rangeValues);
 
       // if the bin contains only one distinct value and no range value then create a distinct bin

@@ -39,6 +39,7 @@ public class DataBinner {
         clinicalData == null ? Collections.emptyList() : filterNonNumericalValues(clinicalData);
     List<Range<BigDecimal>> ranges =
         clinicalData == null ? Collections.emptyList() : filterSpecialRanges(clinicalData);
+    Map<BigDecimal, Integer> valueCounts = DataBinHelper.countValues(numericalValues);
 
     for (DataBin dataBin : dataBins) {
       // reset count
@@ -48,9 +49,9 @@ public class DataBinner {
       Range<BigDecimal> range = DataBinHelper.calcRange(dataBin);
 
       if (range != null) {
-        for (BigDecimal value : numericalValues) {
-          if (range.contains(value)) {
-            dataBin.setCount(dataBin.getCount() + 1);
+        for (Map.Entry<BigDecimal, Integer> value : valueCounts.entrySet()) {
+          if (range.contains(value.getKey())) {
+            dataBin.setCount(dataBin.getCount() + value.getValue());
           }
         }
 
@@ -230,11 +231,17 @@ public class DataBinner {
   }
 
   public List<BigDecimal> filterNumericalValues(List<Binnable> clinicalData) {
-    // filter out invalid values
-    return clinicalData.stream()
-        .filter(c -> NumberUtils.isCreatable(c.getAttrValue()))
-        .map(c -> new BigDecimal(c.getAttrValue()))
-        .collect(Collectors.toList());
+    // filter out invalid values; each distinct value is parsed once
+    Map<String, Optional<BigDecimal>> parsed = new HashMap<>();
+    List<BigDecimal> values = new ArrayList<>(clinicalData.size());
+    for (Binnable c : clinicalData) {
+      parsed
+          .computeIfAbsent(
+              c.getAttrValue(),
+              v -> NumberUtils.isCreatable(v) ? Optional.of(new BigDecimal(v)) : Optional.empty())
+          .ifPresent(values::add);
+    }
+    return values;
   }
 
   public <T extends DataBinFilter> Collection<DataBin> calcNumericalDataBins(
