@@ -31,7 +31,7 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
   void setUp() {
     DriverManagerDataSource ds =
         new DriverManagerDataSource(
-            "jdbc:h2:mem:mp_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;NON_KEYWORDS=VALUE",
+            "jdbc:h2:mem:mp_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;NON_KEYWORDS=VALUE,VALUES",
             "sa",
             "");
     JdbcClient jdbcClient = JdbcClient.create(ds);
@@ -49,17 +49,20 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
               cancer_study_id INT,
               stable_id VARCHAR(64),
               genetic_alteration_type VARCHAR(64),
+              generic_assay_type VARCHAR(64),
               datatype VARCHAR(32),
               name VARCHAR(128),
               description VARCHAR(256),
               show_profile_in_analysis_tab BOOLEAN,
-              patient_level BOOLEAN
+              patient_level BOOLEAN,
+              pivot_threshold DOUBLE,
+              sort_order VARCHAR(32)
             )
             """)
         .update();
     jdbcClient
         .sql(
-            "INSERT INTO genetic_profile VALUES (10, 1, 'lgg_ucsf_2014_mutations', 'MUTATION_EXTENDED', 'MAF', 'Mutations', 'Desc', true, false)")
+            "INSERT INTO genetic_profile VALUES (10, 1, 'lgg_ucsf_2014_mutations', 'MUTATION_EXTENDED', NULL, 'MAF', 'Mutations', 'Desc', true, false, NULL, NULL)")
         .update();
 
     jdbcClient
@@ -80,9 +83,29 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
 
     jdbcClient
         .sql(
-            "CREATE TABLE genetic_alteration (genetic_profile_id INT, sample_id INT, entrez_gene_id INT, alteration_value VARCHAR(32))")
+            "CREATE TABLE sample_derived (internal_id INT, sample_stable_id VARCHAR(64), patient_stable_id VARCHAR(64), cancer_study_identifier VARCHAR(64))")
         .update();
-    jdbcClient.sql("INSERT INTO genetic_alteration VALUES (10, 200, 3417, '2')").update();
+    jdbcClient
+        .sql("INSERT INTO sample_derived VALUES (200, 'P01_Pri', 'P01', 'lgg_ucsf_2014')")
+        .update();
+
+    jdbcClient
+        .sql(
+            "CREATE TABLE genetic_profile_samples (genetic_profile_id INT, ordered_sample_list VARCHAR(256))")
+        .update();
+    jdbcClient.sql("INSERT INTO genetic_profile_samples VALUES (10, '200')").update();
+
+    jdbcClient
+        .sql(
+            "CREATE TABLE gene (entrez_gene_id INT, hugo_gene_symbol VARCHAR(64), genetic_entity_id INT, type VARCHAR(32))")
+        .update();
+    jdbcClient.sql("INSERT INTO gene VALUES (3417, 'IDH1', 5001, 'protein-coding')").update();
+
+    jdbcClient
+        .sql(
+            "CREATE TABLE genetic_alteration (genetic_profile_id INT, genetic_entity_id INT, values VARCHAR(256))")
+        .update();
+    jdbcClient.sql("INSERT INTO genetic_alteration VALUES (10, 5001, '2')").update();
 
     jdbcClient.sql("CREATE TABLE sample_profile (sample_id INT, genetic_profile_id INT)").update();
     jdbcClient.sql("INSERT INTO sample_profile VALUES (200, 10)").update();
@@ -204,7 +227,7 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
     assertEquals(1, molData.getBody().size());
     assertEquals("P01_Pri", molData.getBody().get(0).get("sampleId"));
     assertEquals(3417, molData.getBody().get(0).get("entrezGeneId"));
-    assertEquals("2", molData.getBody().get(0).get("value"));
+    assertEquals(2.0, molData.getBody().get(0).get("value"));
 
     var multiMolData =
         controller.fetchMolecularDataMultiProfile(
@@ -217,7 +240,7 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
     assertEquals(1, multiMolData.getBody().size());
     assertEquals("P01_Pri", multiMolData.getBody().get(0).get("sampleId"));
     assertEquals(3417, multiMolData.getBody().get(0).get("entrezGeneId"));
-    assertEquals("2", multiMolData.getBody().get(0).get("value"));
+    assertEquals(2.0, multiMolData.getBody().get(0).get("value"));
 
     assertTrue(controller.fetchMolecularDataMultiProfile(null, "SUMMARY").getBody().isEmpty());
     assertTrue(
@@ -237,7 +260,7 @@ class ColumnStoreMolecularProfileAndMutationControllerTest {
     assertEquals(1, fetchedMolData.getBody().size());
     assertEquals("P01_Pri", fetchedMolData.getBody().get(0).get("sampleId"));
     assertEquals(3417, fetchedMolData.getBody().get(0).get("entrezGeneId"));
-    assertEquals("2", fetchedMolData.getBody().get(0).get("value"));
+    assertEquals(2.0, fetchedMolData.getBody().get(0).get("value"));
 
     assertTrue(controller.fetchVariantCounts("lgg_ucsf_2014_mutations", null).getBody().isEmpty());
     assertTrue(

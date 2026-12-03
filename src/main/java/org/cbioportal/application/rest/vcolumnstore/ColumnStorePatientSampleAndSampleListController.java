@@ -93,27 +93,23 @@ public class ColumnStorePatientSampleAndSampleListController {
 				INNER JOIN cancer_study cs ON sl.cancer_study_id = cs.cancer_study_id
 				WHERE cs.cancer_study_identifier = :studyId
 				""";
-    try {
-      var spec = jdbcClient.sql(sql);
-      if (studyId != null && !studyId.isBlank()) {
-        spec.param("studyId", studyId);
-      }
-      List<SampleListDTO> list =
-          spec.query(
-                  (rs, rowNum) ->
-                      new SampleListDTO(
-                          rs.getString("sample_list_id"),
-                          rs.getString("study_id"),
-                          rs.getString("name"),
-                          rs.getString("description"),
-                          rs.getString("category"),
-                          Collections.emptyList(),
-                          0))
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+    var spec = jdbcClient.sql(sql);
+    if (studyId != null && !studyId.isBlank()) {
+      spec.param("studyId", studyId);
     }
+    List<SampleListDTO> list =
+        spec.query(
+                (rs, rowNum) ->
+                    new SampleListDTO(
+                        rs.getString(1),
+                        rs.getString(2),
+                        rs.getString(3),
+                        rs.getString(4),
+                        rs.getString(5),
+                        Collections.emptyList(),
+                        0))
+            .list();
+    return ResponseEntity.ok(list);
   }
 
   @PostMapping(
@@ -137,26 +133,22 @@ public class ColumnStorePatientSampleAndSampleListController {
 				INNER JOIN cancer_study cs ON sl.cancer_study_id = cs.cancer_study_id
 				WHERE sl.stable_id IN (:ids)
 				""";
-    try {
-      List<SampleListDTO> list =
-          jdbcClient
-              .sql(sql)
-              .param("ids", sampleListIds)
-              .query(
-                  (rs, rowNum) ->
-                      new SampleListDTO(
-                          rs.getString("sample_list_id"),
-                          rs.getString("study_id"),
-                          rs.getString("name"),
-                          rs.getString("description"),
-                          rs.getString("category"),
-                          Collections.emptyList(),
-                          0))
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    List<SampleListDTO> list =
+        jdbcClient
+            .sql(sql)
+            .param("ids", sampleListIds)
+            .query(
+                (rs, rowNum) ->
+                    new SampleListDTO(
+                        rs.getString(1),
+                        rs.getString(2),
+                        rs.getString(3),
+                        rs.getString(4),
+                        rs.getString(5),
+                        Collections.emptyList(),
+                        0))
+            .list();
+    return ResponseEntity.ok(list);
   }
 
   @GetMapping(value = "/sample-lists/{sampleListId}", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -174,26 +166,22 @@ public class ColumnStorePatientSampleAndSampleListController {
 				WHERE sl.stable_id = :id
 				LIMIT 1
 				""";
-    try {
-      return jdbcClient
-          .sql(sql)
-          .param("id", sampleListId)
-          .query(
-              (rs, rowNum) ->
-                  new SampleListDTO(
-                      rs.getString("sample_list_id"),
-                      rs.getString("study_id"),
-                      rs.getString("name"),
-                      rs.getString("description"),
-                      rs.getString("category"),
-                      Collections.emptyList(),
-                      0))
-          .optional()
-          .map(ResponseEntity::ok)
-          .orElseGet(() -> ResponseEntity.notFound().build());
-    } catch (Exception e) {
-      return ResponseEntity.notFound().build();
-    }
+    return jdbcClient
+        .sql(sql)
+        .param("id", sampleListId)
+        .query(
+            (rs, rowNum) ->
+                new SampleListDTO(
+                    rs.getString(1),
+                    rs.getString(2),
+                    rs.getString(3),
+                    rs.getString(4),
+                    rs.getString(5),
+                    Collections.emptyList(),
+                    0))
+        .optional()
+        .map(ResponseEntity::ok)
+        .orElseGet(() -> ResponseEntity.notFound().build());
   }
 
   @GetMapping(
@@ -209,12 +197,8 @@ public class ColumnStorePatientSampleAndSampleListController {
 				INNER JOIN sample s ON sll.sample_id = s.internal_id
 				WHERE sl.stable_id = :id
 				""";
-    try {
-      List<String> ids = jdbcClient.sql(sql).param("id", sampleListId).query(String.class).list();
-      return ResponseEntity.ok(ids);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    List<String> ids = jdbcClient.sql(sql).param("id", sampleListId).query(String.class).list();
+    return ResponseEntity.ok(ids);
   }
 
   @GetMapping(value = "/studies/{studyId}/tags", produces = MediaType.APPLICATION_JSON_VALUE)

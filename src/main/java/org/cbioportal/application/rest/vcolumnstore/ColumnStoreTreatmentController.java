@@ -1,15 +1,25 @@
 package org.cbioportal.application.rest.vcolumnstore;
 
+import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
+import org.cbioportal.domain.common.ProjectionType;
+import org.cbioportal.domain.studyview.StudyViewFilter;
+import org.cbioportal.domain.studyview.StudyViewService;
+import org.cbioportal.domain.treatment.ClinicalEventSample;
+import org.cbioportal.domain.treatment.PatientTreatment;
+import org.cbioportal.domain.treatment.PatientTreatmentReport;
+import org.cbioportal.domain.treatment.SampleTreatmentReport;
+import org.cbioportal.domain.treatment.SampleTreatmentRow;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -17,99 +27,127 @@ import org.springframework.web.bind.annotation.RestController;
 public class ColumnStoreTreatmentController {
 
   private final JdbcClient jdbcClient;
+  private final StudyViewService studyViewService;
 
   public ColumnStoreTreatmentController(JdbcClient jdbcClient) {
-    this.jdbcClient = jdbcClient;
+    this(jdbcClient, null);
   }
 
-  public record TreatmentDTO(
-      String studyId,
-      String patientId,
-      String sampleId,
-      String treatmentType,
-      String agent,
-      String startDate,
-      String endDate) {}
+  @Autowired
+  public ColumnStoreTreatmentController(JdbcClient jdbcClient, StudyViewService studyViewService) {
+    this.jdbcClient = jdbcClient;
+    this.studyViewService = studyViewService;
+  }
 
+  public record PatientTreatmentRowDTO(
+      String treatment, int count, List<ClinicalEventSample> samples) {}
+
+  public record SampleTreatmentRowDTO(
+      String time, String treatment, int count, List<ClinicalEventSample> samples) {}
+
+  @PreAuthorize("hasPermission(#studyViewFilter, 'StudyViewFilter', 'READ')")
   @PostMapping(
       value = "/treatments/patient",
       consumes = MediaType.APPLICATION_JSON_VALUE,
       produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List> fetchPatientTreatments(
-      @RequestBody(required = false) Object request) {
-    String sql =
-        """
-        SELECT
-            study_id,
-            patient_id,
-            treatment_type,
-            agent,
-            start_date,
-            end_date
-        FROM treatment
-        LIMIT 1000
-        """;
-    try {
-      List list =
-          jdbcClient
-              .sql(sql)
-              .query(
-                  (rs, rowNum) -> {
-                    Map<String, Object> map = new LinkedHashMap<>();
-                    map.put("studyId", rs.getString("study_id"));
-                    map.put("patientId", rs.getString("patient_id"));
-                    map.put("treatmentType", rs.getString("treatment_type"));
-                    map.put("agent", rs.getString("agent"));
-                    map.put("startDate", rs.getString("start_date"));
-                    map.put("endDate", rs.getString("end_date"));
-                    return map;
-                  })
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
+  public ResponseEntity<List<PatientTreatmentRowDTO>> fetchPatientTreatments(
+      @RequestParam(name = "tier", required = false, defaultValue = "Agent") String tier,
+      @RequestBody(required = false) StudyViewFilter studyViewFilter) {
+    if (studyViewFilter == null || studyViewFilter.uniqueStudyIds().isEmpty()) {
       return ResponseEntity.ok(Collections.emptyList());
     }
+    if (studyViewService != null) {
+      PatientTreatmentReport report = studyViewService.getPatientTreatmentReport(studyViewFilter);
+      List<PatientTreatmentRowDTO> rows = new ArrayList<>(report.patientTreatments().size());
+      for (PatientTreatment pt : report.patientTreatments()) {
+        rows.add(new PatientTreatmentRowDTO(pt.treatment(), pt.count(), Collections.emptyList()));
+      }
+      return ResponseEntity.ok(rows);
+    }
+
+    String key = mapTierToKey(tier);
+    List<String> studyIds = new ArrayList<>(studyViewFilter.uniqueStudyIds());
+    List<PatientTreatmentRowDTO> rows =
+        jdbcClient
+            .sql(
+                """
+                SELECT value, COUNT(DISTINCT patient_unique_id)
+                FROM clinical_event_data_derived
+                WHERE cancer_study_identifier IN (:studyIds)
+                  AND event_type_lower = 'treatment'
+                  AND key = :key
+                GROUP BY value
+                """)
+            .param("studyIds", studyIds)
+            .param("key", key)
+            .query(
+                (rs, rowNum) ->
+                    new PatientTreatmentRowDTO(
+                        rs.getString(1), rs.getInt(2), Collections.emptyList()))
+            .list();
+    return ResponseEntity.ok(rows);
   }
 
+  @PreAuthorize("hasPermission(#studyViewFilter, 'StudyViewFilter', 'READ')")
   @PostMapping(
       value = "/treatments/sample",
       consumes = MediaType.APPLICATION_JSON_VALUE,
       produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List> fetchSampleTreatments(@RequestBody(required = false) Object request) {
-    String sql =
-        """
-        SELECT
-            study_id,
-            patient_id,
-            sample_id,
-            treatment_type,
-            agent,
-            start_date,
-            end_date
-        FROM treatment
-        LIMIT 1000
-        """;
-    try {
-      List list =
-          jdbcClient
-              .sql(sql)
-              .query(
-                  (rs, rowNum) -> {
-                    Map<String, Object> map = new LinkedHashMap<>();
-                    map.put("studyId", rs.getString("study_id"));
-                    map.put("patientId", rs.getString("patient_id"));
-                    map.put("sampleId", rs.getString("sample_id"));
-                    map.put("treatmentType", rs.getString("treatment_type"));
-                    map.put("agent", rs.getString("agent"));
-                    map.put("startDate", rs.getString("start_date"));
-                    map.put("endDate", rs.getString("end_date"));
-                    return map;
-                  })
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
+  public ResponseEntity<List<SampleTreatmentRowDTO>> fetchSampleTreatments(
+      @RequestParam(name = "tier", required = false, defaultValue = "Agent") String tier,
+      @RequestBody(required = false) StudyViewFilter studyViewFilter) {
+    if (studyViewFilter == null || studyViewFilter.uniqueStudyIds().isEmpty()) {
       return ResponseEntity.ok(Collections.emptyList());
     }
+    if (studyViewService != null) {
+      SampleTreatmentReport report =
+          studyViewService.getSampleTreatmentReport(studyViewFilter, ProjectionType.DETAILED);
+      List<SampleTreatmentRowDTO> rows = new ArrayList<>(report.sampleTreatments().size());
+      for (SampleTreatmentRow st : report.sampleTreatments()) {
+        rows.add(
+            new SampleTreatmentRowDTO(
+                st.time() == null ? null : st.time().name(),
+                st.treatment(),
+                st.count(),
+                st.samples() == null ? Collections.emptyList() : new ArrayList<>(st.samples())));
+      }
+      return ResponseEntity.ok(rows);
+    }
+
+    String key = mapTierToKey(tier);
+    List<String> studyIds = new ArrayList<>(studyViewFilter.uniqueStudyIds());
+    List<SampleTreatmentRowDTO> rows =
+        jdbcClient
+            .sql(
+                """
+                SELECT value, COUNT(DISTINCT patient_unique_id)
+                FROM clinical_event_data_derived
+                WHERE cancer_study_identifier IN (:studyIds)
+                  AND event_type_lower = 'treatment'
+                  AND key = :key
+                GROUP BY value
+                """)
+            .param("studyIds", studyIds)
+            .param("key", key)
+            .query(
+                (rs, rowNum) ->
+                    new SampleTreatmentRowDTO(
+                        "PRE", rs.getString(1), rs.getInt(2), Collections.emptyList()))
+            .list();
+    return ResponseEntity.ok(rows);
+  }
+
+  private static String mapTierToKey(String tier) {
+    if (tier == null || tier.isBlank() || "Agent".equalsIgnoreCase(tier)) {
+      return "AGENT";
+    }
+    if ("AgentClass".equalsIgnoreCase(tier) || "Group".equalsIgnoreCase(tier)) {
+      return "AGENT_CLASS";
+    }
+    if ("Target".equalsIgnoreCase(tier)) {
+      return "TARGET";
+    }
+    return tier.toUpperCase();
   }
 
   @PostMapping(
@@ -118,7 +156,21 @@ public class ColumnStoreTreatmentController {
       produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<Boolean> displayPatientTreatments(
       @RequestBody(required = false) List<String> studyIds) {
-    return ResponseEntity.ok(hasTreatments(studyIds));
+    if (studyIds == null || studyIds.isEmpty()) {
+      return ResponseEntity.ok(false);
+    }
+    String sql =
+        """
+        SELECT COUNT(*)
+        FROM clinical_event_data_derived
+        WHERE cancer_study_identifier IN (:studyIds)
+          AND event_type_lower = 'treatment'
+          AND key = 'AGENT'
+        LIMIT 1
+        """;
+    Long count =
+        jdbcClient.sql(sql).param("studyIds", studyIds).query(Long.class).optional().orElse(0L);
+    return ResponseEntity.ok(count > 0);
   }
 
   @PostMapping(
@@ -127,23 +179,6 @@ public class ColumnStoreTreatmentController {
       produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<Boolean> displaySampleTreatments(
       @RequestBody(required = false) List<String> studyIds) {
-    return ResponseEntity.ok(hasTreatments(studyIds));
-  }
-
-  private boolean hasTreatments(List<String> studyIds) {
-    if (studyIds == null || studyIds.isEmpty()) {
-      return false;
-    }
-    String sql =
-        """
-        SELECT COUNT(*) > 0
-        FROM clinical_event_data_derived
-        WHERE cancer_study_identifier IN (:studyIds)
-          AND event_type_lower = 'treatment'
-          AND key = 'AGENT'
-        LIMIT 1
-        """;
-    return Boolean.TRUE.equals(
-        jdbcClient.sql(sql).param("studyIds", studyIds).query(Boolean.class).single());
+    return displayPatientTreatments(studyIds);
   }
 }

@@ -78,20 +78,14 @@ public class ColumnStoreRemainingLegacyController {
         INNER JOIN cancer_study cs ON p.cancer_study_id = cs.cancer_study_id
         LIMIT :limit OFFSET :offset
         """;
-    try {
-      List<PatientDTO> list =
-          jdbcClient
-              .sql(sql)
-              .param("limit", pageSize)
-              .param("offset", pageNumber * pageSize)
-              .query(
-                  (rs, rowNum) ->
-                      new PatientDTO(rs.getString("patient_id"), rs.getString("study_id")))
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    List<PatientDTO> list =
+        jdbcClient
+            .sql(sql)
+            .param("limit", pageSize)
+            .param("offset", pageNumber * pageSize)
+            .query((rs, rowNum) -> new PatientDTO(rs.getString(1), rs.getString(2)))
+            .list();
+    return ResponseEntity.ok(list);
   }
 
   public record PatientIdentifier(String patientId, String studyId) {}
@@ -169,19 +163,13 @@ public class ColumnStoreRemainingLegacyController {
         INNER JOIN cancer_study cs ON p.cancer_study_id = cs.cancer_study_id
         WHERE cs.cancer_study_identifier = :studyId
         """;
-    try {
-      List<PatientDTO> list =
-          jdbcClient
-              .sql(sql)
-              .param("studyId", studyId)
-              .query(
-                  (rs, rowNum) ->
-                      new PatientDTO(rs.getString("patient_id"), rs.getString("study_id")))
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    List<PatientDTO> list =
+        jdbcClient
+            .sql(sql)
+            .param("studyId", studyId)
+            .query((rs, rowNum) -> new PatientDTO(rs.getString(1), rs.getString(2)))
+            .list();
+    return ResponseEntity.ok(list);
   }
 
   @GetMapping(
@@ -199,19 +187,14 @@ public class ColumnStoreRemainingLegacyController {
         WHERE cs.cancer_study_identifier = :studyId AND p.stable_id = :patientId
         LIMIT 1
         """;
-    try {
-      return jdbcClient
-          .sql(sql)
-          .param("studyId", studyId)
-          .param("patientId", patientId)
-          .query(
-              (rs, rowNum) -> new PatientDTO(rs.getString("patient_id"), rs.getString("study_id")))
-          .optional()
-          .map(ResponseEntity::ok)
-          .orElseGet(() -> ResponseEntity.notFound().build());
-    } catch (Exception e) {
-      return ResponseEntity.notFound().build();
-    }
+    return jdbcClient
+        .sql(sql)
+        .param("studyId", studyId)
+        .param("patientId", patientId)
+        .query((rs, rowNum) -> new PatientDTO(rs.getString(1), rs.getString(2)))
+        .optional()
+        .map(ResponseEntity::ok)
+        .orElseGet(() -> ResponseEntity.notFound().build());
   }
 
   @GetMapping(

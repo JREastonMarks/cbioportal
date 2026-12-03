@@ -251,28 +251,24 @@ public class ColumnStorePortalMetadataController {
         INNER JOIN cancer_study cs ON rd.cancer_study_id = cs.cancer_study_id
         LIMIT 1000
         """;
-    try {
-      List<Map<String, Object>> list =
-          jdbcClient
-              .sql(sql)
-              .query(
-                  (rs, rowNum) -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("resourceId", rs.getString("resource_id"));
-                    m.put("studyId", rs.getString("study_id"));
-                    m.put("displayName", rs.getString("display_name"));
-                    m.put("description", rs.getString("description"));
-                    m.put("resourceType", rs.getString("resource_type"));
-                    m.put("openByDefault", rs.getBoolean("open_by_default"));
-                    m.put("priority", rs.getInt("priority"));
-                    m.put("customMetadata", rs.getString("custom_metadata"));
-                    return m;
-                  })
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    List<Map<String, Object>> list =
+        jdbcClient
+            .sql(sql)
+            .query(
+                (rs, rowNum) -> {
+                  Map<String, Object> m = new LinkedHashMap<>();
+                  m.put("resourceId", rs.getString(1));
+                  m.put("studyId", rs.getString(2));
+                  m.put("displayName", rs.getString(3));
+                  m.put("description", rs.getString(4));
+                  m.put("resourceType", rs.getString(5));
+                  m.put("openByDefault", rs.getBoolean(6));
+                  m.put("priority", rs.getInt(7));
+                  m.put("customMetadata", rs.getString(8));
+                  return m;
+                })
+            .list();
+    return ResponseEntity.ok(list);
   }
 
   @PostMapping(
@@ -299,29 +295,25 @@ public class ColumnStorePortalMetadataController {
         INNER JOIN cancer_study cs ON rd.cancer_study_id = cs.cancer_study_id
         WHERE cs.cancer_study_identifier IN (:studyIds)
         """;
-    try {
-      List<Map<String, Object>> list =
-          jdbcClient
-              .sql(sql)
-              .param("studyIds", studyIds)
-              .query(
-                  (rs, rowNum) -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("resourceId", rs.getString("resource_id"));
-                    m.put("studyId", rs.getString("study_id"));
-                    m.put("displayName", rs.getString("display_name"));
-                    m.put("description", rs.getString("description"));
-                    m.put("resourceType", rs.getString("resource_type"));
-                    m.put("openByDefault", rs.getBoolean("open_by_default"));
-                    m.put("priority", rs.getInt("priority"));
-                    m.put("customMetadata", rs.getString("custom_metadata"));
-                    return m;
-                  })
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    List<Map<String, Object>> list =
+        jdbcClient
+            .sql(sql)
+            .param("studyIds", studyIds)
+            .query(
+                (rs, rowNum) -> {
+                  Map<String, Object> m = new LinkedHashMap<>();
+                  m.put("resourceId", rs.getString(1));
+                  m.put("studyId", rs.getString(2));
+                  m.put("displayName", rs.getString(3));
+                  m.put("description", rs.getString(4));
+                  m.put("resourceType", rs.getString(5));
+                  m.put("openByDefault", rs.getBoolean(6));
+                  m.put("priority", rs.getInt(7));
+                  m.put("customMetadata", rs.getString(8));
+                  return m;
+                })
+            .list();
+    return ResponseEntity.ok(list);
   }
 
   @PostMapping(
@@ -1023,33 +1015,29 @@ public class ColumnStorePortalMetadataController {
     if (studyIds == null || studyIds.isEmpty()) {
       return ResponseEntity.ok(Collections.emptyList());
     }
-    try {
-      String sql =
-          """
-          SELECT
-              cs.cancer_study_id,
-              cs.cancer_study_identifier,
-              cst.tags
-          FROM cancer_study_tags cst
-          INNER JOIN cancer_study cs ON cst.cancer_study_id = cs.cancer_study_id
-          WHERE cs.cancer_study_identifier IN (:studyIds)
-          """;
-      List<CancerStudyTagsDTO> tags =
-          jdbcClient
-              .sql(sql)
-              .param("studyIds", studyIds)
-              .query(
-                  (rs, rowNum) -> {
-                    String rawJson = rs.getString("tags");
-                    return new CancerStudyTagsDTO(
-                        rs.getInt("cancer_study_id"),
-                        rs.getString("cancer_study_identifier"),
-                        (rawJson == null || rawJson.isBlank()) ? "{}" : rawJson);
-                  })
-              .list();
-      return ResponseEntity.ok(tags);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    String sql =
+        """
+        SELECT
+            cs.cancer_study_id,
+            cs.cancer_study_identifier,
+            cst.tags
+        FROM cancer_study_tags cst
+        INNER JOIN cancer_study cs ON cst.cancer_study_id = cs.cancer_study_id
+        WHERE cs.cancer_study_identifier IN (:studyIds)
+        """;
+    List<CancerStudyTagsDTO> tags =
+        jdbcClient
+            .sql(sql)
+            .param("studyIds", studyIds)
+            .query(
+                (rs, rowNum) -> {
+                  String rawJson = rs.getString(3);
+                  return new CancerStudyTagsDTO(
+                      rs.getInt(1),
+                      rs.getString(2),
+                      (rawJson == null || rawJson.isBlank()) ? "{}" : rawJson);
+                })
+            .list();
+    return ResponseEntity.ok(tags);
   }
 }

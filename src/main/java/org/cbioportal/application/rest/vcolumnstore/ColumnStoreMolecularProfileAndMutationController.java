@@ -55,13 +55,14 @@ public class ColumnStoreMolecularProfileAndMutationController {
       String molecularProfileId,
       String studyId,
       String molecularAlterationType,
+      String genericAssayType,
       String datatype,
       String name,
       String description,
       Boolean showProfileInAnalysisTab,
       Boolean patientLevel,
       Double pivotThreshold,
-      Integer sortOrder,
+      String sortOrder,
       Object study) {
     public MolecularProfileDTO(
         String molecularProfileId,
@@ -76,6 +77,7 @@ public class ColumnStoreMolecularProfileAndMutationController {
           molecularProfileId,
           studyId,
           molecularAlterationType,
+          null,
           datatype,
           name,
           description,
@@ -99,11 +101,14 @@ public class ColumnStoreMolecularProfileAndMutationController {
                 gp.stable_id AS molecular_profile_id,
                 cs.cancer_study_identifier AS study_id,
                 gp.genetic_alteration_type AS molecular_alteration_type,
+                gp.generic_assay_type,
                 gp.datatype,
                 gp.name,
                 gp.description,
                 gp.show_profile_in_analysis_tab,
-                gp.patient_level
+                gp.patient_level,
+                gp.pivot_threshold,
+                gp.sort_order
             FROM genetic_profile gp
             INNER JOIN cancer_study cs ON gp.cancer_study_id = cs.cancer_study_id
             LIMIT 1000
@@ -113,37 +118,43 @@ public class ColumnStoreMolecularProfileAndMutationController {
                 gp.stable_id AS molecular_profile_id,
                 cs.cancer_study_identifier AS study_id,
                 gp.genetic_alteration_type AS molecular_alteration_type,
+                gp.generic_assay_type,
                 gp.datatype,
                 gp.name,
                 gp.description,
                 gp.show_profile_in_analysis_tab,
-                gp.patient_level
+                gp.patient_level,
+                gp.pivot_threshold,
+                gp.sort_order
             FROM genetic_profile gp
             INNER JOIN cancer_study cs ON gp.cancer_study_id = cs.cancer_study_id
             WHERE cs.cancer_study_identifier = :studyId
             """;
-    try {
-      var spec = jdbcClient.sql(sql);
-      if (studyId != null && !studyId.isBlank()) {
-        spec.param("studyId", studyId);
-      }
-      List<MolecularProfileDTO> profiles =
-          spec.query(
-                  (rs, rowNum) ->
-                      new MolecularProfileDTO(
-                          rs.getString("molecular_profile_id"),
-                          rs.getString("study_id"),
-                          rs.getString("molecular_alteration_type"),
-                          rs.getString("datatype"),
-                          rs.getString("name"),
-                          rs.getString("description"),
-                          rs.getBoolean("show_profile_in_analysis_tab"),
-                          rs.getBoolean("patient_level")))
-              .list();
-      return ResponseEntity.ok(profiles);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+    var spec = jdbcClient.sql(sql);
+    if (studyId != null && !studyId.isBlank()) {
+      spec.param("studyId", studyId);
     }
+    List<MolecularProfileDTO> profiles =
+        spec.query(
+                (rs, rowNum) -> {
+                  Object pivotObj = rs.getObject(10);
+                  Double pivotThreshold = pivotObj instanceof Number n ? n.doubleValue() : null;
+                  return new MolecularProfileDTO(
+                      rs.getString(1),
+                      rs.getString(2),
+                      rs.getString(3),
+                      rs.getString(4),
+                      rs.getString(5),
+                      rs.getString(6),
+                      rs.getString(7),
+                      rs.getBoolean(8),
+                      rs.getBoolean(9),
+                      pivotThreshold,
+                      rs.getString(11),
+                      null);
+                })
+            .list();
+    return ResponseEntity.ok(profiles);
   }
 
   @PostMapping(
@@ -168,11 +179,14 @@ public class ColumnStoreMolecularProfileAndMutationController {
                 gp.stable_id AS molecular_profile_id,
                 cs.cancer_study_identifier AS study_id,
                 gp.genetic_alteration_type AS molecular_alteration_type,
+                gp.generic_assay_type,
                 gp.datatype,
                 gp.name,
                 gp.description,
                 gp.show_profile_in_analysis_tab,
-                gp.patient_level
+                gp.patient_level,
+                gp.pivot_threshold,
+                gp.sort_order
             FROM genetic_profile gp
             INNER JOIN cancer_study cs ON gp.cancer_study_id = cs.cancer_study_id
             WHERE 1=1
@@ -185,33 +199,36 @@ public class ColumnStoreMolecularProfileAndMutationController {
       sql.append(" AND gp.stable_id IN (:profileIds)");
     }
 
-    try {
-      var spec = jdbcClient.sql(sql.toString());
-      if (hasStudies) {
-        spec.param("studyIds", filter.studyIds());
-      }
-      if (hasProfiles) {
-        spec.param("profileIds", filter.molecularProfileIds());
-      }
-
-      List<MolecularProfileDTO> list =
-          spec.query(
-                  (rs, rowNum) ->
-                      new MolecularProfileDTO(
-                          rs.getString("molecular_profile_id"),
-                          rs.getString("study_id"),
-                          rs.getString("molecular_alteration_type"),
-                          rs.getString("datatype"),
-                          rs.getString("name"),
-                          rs.getString("description"),
-                          rs.getBoolean("show_profile_in_analysis_tab"),
-                          rs.getBoolean("patient_level")))
-              .list();
-
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+    var spec = jdbcClient.sql(sql.toString());
+    if (hasStudies) {
+      spec.param("studyIds", filter.studyIds());
     }
+    if (hasProfiles) {
+      spec.param("profileIds", filter.molecularProfileIds());
+    }
+
+    List<MolecularProfileDTO> list =
+        spec.query(
+                (rs, rowNum) -> {
+                  Object pivotObj = rs.getObject(10);
+                  Double pivotThreshold = pivotObj instanceof Number n ? n.doubleValue() : null;
+                  return new MolecularProfileDTO(
+                      rs.getString(1),
+                      rs.getString(2),
+                      rs.getString(3),
+                      rs.getString(4),
+                      rs.getString(5),
+                      rs.getString(6),
+                      rs.getString(7),
+                      rs.getBoolean(8),
+                      rs.getBoolean(9),
+                      pivotThreshold,
+                      rs.getString(11),
+                      null);
+                })
+            .list();
+
+    return ResponseEntity.ok(list);
   }
 
   @GetMapping(
@@ -448,6 +465,14 @@ public class ColumnStoreMolecularProfileAndMutationController {
     return fetchMolecularDataInProfile(molecularProfileId, filter, projection);
   }
 
+  private record ProfileSamplesMeta(
+      int geneticProfileId, String studyId, String orderedSampleList) {}
+
+  private record SampleMetaRow(int internalId, String sampleId, String patientId, String studyId) {}
+
+  private record GeneAlterationRow(
+      int entrezGeneId, String hugoGeneSymbol, String type, String values) {}
+
   @PostMapping(
       value = "/molecular-profiles/{molecularProfileId}/molecular-data/fetch",
       consumes = MediaType.APPLICATION_JSON_VALUE,
@@ -456,55 +481,254 @@ public class ColumnStoreMolecularProfileAndMutationController {
       @PathVariable String molecularProfileId,
       @RequestBody(required = false) MutationFilter filter,
       @RequestParam(defaultValue = "SUMMARY") String projection) {
-    StringBuilder sql =
+    List<Map<String, Object>> result =
+        loadNumericMolecularDataForProfile(molecularProfileId, filter, projection);
+    if ("META".equalsIgnoreCase(projection)) {
+      org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+      headers.add(
+          org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.TOTAL_COUNT_HEADER,
+          String.valueOf(result.size()));
+      return new ResponseEntity<>(headers, org.springframework.http.HttpStatus.OK);
+    }
+    return ResponseEntity.ok(result);
+  }
+
+  private List<Map<String, Object>> loadNumericMolecularDataForProfile(
+      String molecularProfileId, MutationFilter filter, String projection) {
+    ProfileSamplesMeta meta =
+        jdbcClient
+            .sql(
+                """
+                SELECT
+                    gp.genetic_profile_id,
+                    cs.cancer_study_identifier,
+                    gps.ordered_sample_list
+                FROM genetic_profile gp
+                INNER JOIN cancer_study cs ON gp.cancer_study_id = cs.cancer_study_id
+                INNER JOIN genetic_profile_samples gps
+                    ON gp.genetic_profile_id = gps.genetic_profile_id
+                WHERE gp.stable_id = :profileId
+                LIMIT 1
+                """)
+            .param("profileId", molecularProfileId)
+            .query(
+                (rs, rowNum) ->
+                    new ProfileSamplesMeta(rs.getInt(1), rs.getString(2), rs.getString(3)))
+            .optional()
+            .orElse(null);
+
+    if (meta == null || meta.orderedSampleList() == null || meta.orderedSampleList().isBlank()) {
+      return Collections.emptyList();
+    }
+
+    String[] orderedParts = meta.orderedSampleList().split(",");
+    Map<Integer, Integer> internalIdToIndex = new LinkedHashMap<>(orderedParts.length * 2);
+    for (int i = 0; i < orderedParts.length; i++) {
+      String token = orderedParts[i].trim();
+      if (!token.isEmpty()) {
+        try {
+          internalIdToIndex.put(Integer.parseInt(token), i);
+        } catch (NumberFormatException ignored) {
+          // skip malformed entry
+        }
+      }
+    }
+    if (internalIdToIndex.isEmpty()) {
+      return Collections.emptyList();
+    }
+
+    List<SampleMetaRow> samples;
+    if (filter != null && filter.sampleListId() != null && !filter.sampleListId().isBlank()) {
+      samples =
+          jdbcClient
+              .sql(
+                  """
+                  SELECT
+                      sd.internal_id,
+                      sd.sample_stable_id,
+                      sd.patient_stable_id,
+                      sd.cancer_study_identifier
+                  FROM sample_derived sd
+                  WHERE sd.cancer_study_identifier = :studyId
+                    AND sd.internal_id IN (
+                        SELECT sll.sample_id
+                        FROM sample_list_list sll
+                        INNER JOIN sample_list sl ON sll.list_id = sl.list_id
+                        WHERE sl.stable_id = :sampleListId
+                    )
+                  """)
+              .param("studyId", meta.studyId())
+              .param("sampleListId", filter.sampleListId())
+              .query(
+                  (rs, rowNum) ->
+                      new SampleMetaRow(
+                          rs.getInt(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+              .list();
+    } else if (filter != null && filter.sampleIds() != null && !filter.sampleIds().isEmpty()) {
+      java.util.Set<String> requestedSamples = new java.util.LinkedHashSet<>(filter.sampleIds());
+      if (requestedSamples.size() < 1000) {
+        samples =
+            jdbcClient
+                .sql(
+                    """
+                    SELECT
+                        sd.internal_id,
+                        sd.sample_stable_id,
+                        sd.patient_stable_id,
+                        sd.cancer_study_identifier
+                    FROM sample_derived sd
+                    WHERE sd.cancer_study_identifier = :studyId
+                      AND sd.sample_stable_id IN (:sampleIds)
+                    """)
+                .param("studyId", meta.studyId())
+                .param("sampleIds", requestedSamples)
+                .query(
+                    (rs, rowNum) ->
+                        new SampleMetaRow(
+                            rs.getInt(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+                .list();
+      } else {
+        samples =
+            jdbcClient
+                .sql(
+                    """
+                    SELECT
+                        sd.internal_id,
+                        sd.sample_stable_id,
+                        sd.patient_stable_id,
+                        sd.cancer_study_identifier
+                    FROM sample_derived sd
+                    WHERE sd.cancer_study_identifier = :studyId
+                    """)
+                .param("studyId", meta.studyId())
+                .query(
+                    (rs, rowNum) ->
+                        new SampleMetaRow(
+                            rs.getInt(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+                .list()
+                .stream()
+                .filter(s -> requestedSamples.contains(s.sampleId()))
+                .toList();
+      }
+    } else {
+      samples =
+          jdbcClient
+              .sql(
+                  """
+                  SELECT
+                      sd.internal_id,
+                      sd.sample_stable_id,
+                      sd.patient_stable_id,
+                      sd.cancer_study_identifier
+                  FROM sample_derived sd
+                  WHERE sd.cancer_study_identifier = :studyId
+                  """)
+              .param("studyId", meta.studyId())
+              .query(
+                  (rs, rowNum) ->
+                      new SampleMetaRow(
+                          rs.getInt(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+              .list();
+    }
+
+    List<SampleMetaRow> matchedSamples =
+        samples.stream().filter(s -> internalIdToIndex.containsKey(s.internalId())).toList();
+    if (matchedSamples.isEmpty()) {
+      return Collections.emptyList();
+    }
+
+    StringBuilder altSql =
         new StringBuilder(
             """
             SELECT
-                gp.stable_id AS molecular_profile_id,
-                s.stable_id AS sample_id,
-                p.stable_id AS patient_id,
-                cs.cancer_study_identifier AS study_id,
-                ga.entrez_gene_id,
-                ga.alteration_value AS value
+                g.entrez_gene_id,
+                g.hugo_gene_symbol,
+                g.type,
+                ga.values
             FROM genetic_alteration ga
-            INNER JOIN genetic_profile gp ON ga.genetic_profile_id = gp.genetic_profile_id
-            INNER JOIN sample s ON ga.sample_id = s.internal_id
-            INNER JOIN patient p ON s.patient_id = p.internal_id
-            INNER JOIN cancer_study cs ON p.cancer_study_id = cs.cancer_study_id
-            WHERE gp.stable_id = :profileId
+            INNER JOIN gene g ON ga.genetic_entity_id = g.genetic_entity_id
+            WHERE ga.genetic_profile_id = :gpId
             """);
-    Map<String, Object> params = new LinkedHashMap<>();
-    params.put("profileId", molecularProfileId);
+    Map<String, Object> altParams = new LinkedHashMap<>();
+    altParams.put("gpId", meta.geneticProfileId());
     if (filter != null && filter.entrezGeneIds() != null && !filter.entrezGeneIds().isEmpty()) {
-      sql.append(" AND ga.entrez_gene_id IN (:geneIds)");
-      params.put("geneIds", filter.entrezGeneIds());
+      altSql.append(" AND g.entrez_gene_id IN (:geneIds)");
+      altParams.put("geneIds", filter.entrezGeneIds());
     }
-    if (filter != null && filter.sampleIds() != null && !filter.sampleIds().isEmpty()) {
-      sql.append(" AND s.stable_id IN (:sampleIds)");
-      params.put("sampleIds", filter.sampleIds());
+
+    List<GeneAlterationRow> geneRows =
+        jdbcClient
+            .sql(altSql.toString())
+            .params(altParams)
+            .query(
+                (rs, rowNum) ->
+                    new GeneAlterationRow(
+                        rs.getInt(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+            .list();
+    if (geneRows.isEmpty()) {
+      return Collections.emptyList();
     }
-    sql.append(" LIMIT 10000");
-    try {
-      List<Map<String, Object>> list =
-          jdbcClient
-              .sql(sql.toString())
-              .params(params)
-              .query(
-                  (rs, rowNum) -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("molecularProfileId", rs.getString("molecular_profile_id"));
-                    m.put("sampleId", rs.getString("sample_id"));
-                    m.put("patientId", rs.getString("patient_id"));
-                    m.put("studyId", rs.getString("study_id"));
-                    m.put("entrezGeneId", rs.getInt("entrez_gene_id"));
-                    m.put("value", rs.getObject("value"));
-                    return m;
-                  })
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+
+    boolean detailed = "DETAILED".equalsIgnoreCase(projection);
+    boolean idOnly = "ID".equalsIgnoreCase(projection);
+    List<Map<String, Object>> result = new java.util.ArrayList<>();
+
+    for (GeneAlterationRow geneRow : geneRows) {
+      if (geneRow.values() == null) {
+        continue;
+      }
+      String[] vals = geneRow.values().split(",", -1);
+      Map<String, Object> geneObj = null;
+      if (detailed) {
+        geneObj = new LinkedHashMap<>();
+        geneObj.put("entrezGeneId", geneRow.entrezGeneId());
+        geneObj.put("hugoGeneSymbol", geneRow.hugoGeneSymbol());
+        if (geneRow.type() != null) {
+          geneObj.put("type", geneRow.type());
+        }
+      }
+      for (SampleMetaRow sample : matchedSamples) {
+        Integer idx = internalIdToIndex.get(sample.internalId());
+        if (idx == null || idx >= vals.length) {
+          continue;
+        }
+        String rawVal = vals[idx].trim();
+        if (rawVal.isEmpty() || "NA".equalsIgnoreCase(rawVal) || "NaN".equalsIgnoreCase(rawVal)) {
+          continue;
+        }
+        double numericVal;
+        try {
+          numericVal = Double.parseDouble(rawVal);
+          if (!Double.isFinite(numericVal)) {
+            continue;
+          }
+        } catch (NumberFormatException e) {
+          continue;
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put(
+            "uniqueSampleKey",
+            org.cbioportal.domain.common.StudyTokenUtils.calculateBase64(
+                sample.sampleId(), sample.studyId()));
+        m.put(
+            "uniquePatientKey",
+            org.cbioportal.domain.common.StudyTokenUtils.calculateBase64(
+                sample.patientId(), sample.studyId()));
+        m.put("molecularProfileId", molecularProfileId);
+        m.put("sampleId", sample.sampleId());
+        m.put("patientId", sample.patientId());
+        m.put("studyId", sample.studyId());
+        m.put("entrezGeneId", geneRow.entrezGeneId());
+        if (!idOnly) {
+          m.put("value", numericVal);
+        }
+        if (detailed) {
+          m.put("gene", geneObj);
+        }
+        result.add(m);
+      }
     }
+    return result;
   }
 
   @PostMapping(
@@ -520,26 +744,40 @@ public class ColumnStoreMolecularProfileAndMutationController {
                 || filter.sampleMolecularIdentifiers().isEmpty()))) {
       return ResponseEntity.ok(Collections.emptyList());
     }
-    List<String> profileIds =
-        filter.hasMolecularProfileIds()
-            ? filter.molecularProfileIds()
-            : filter.sampleMolecularIdentifiers().stream()
-                .map(SampleMolecularIdentifier::molecularProfileId)
-                .distinct()
-                .toList();
-    if (profileIds.size() == 1) {
-      List<String> sampleIds =
-          filter.sampleMolecularIdentifiers() != null
-              ? filter.sampleMolecularIdentifiers().stream()
-                  .map(SampleMolecularIdentifier::sampleId)
-                  .toList()
-              : null;
-      return fetchMolecularDataInProfile(
-          profileIds.get(0),
-          new MutationFilter(null, sampleIds, filter.entrezGeneIds()),
-          projection);
+
+    List<Map<String, Object>> combined = new java.util.ArrayList<>();
+    if (filter.hasMolecularProfileIds()) {
+      for (String profileId : filter.molecularProfileIds().stream().distinct().toList()) {
+        combined.addAll(
+            loadNumericMolecularDataForProfile(
+                profileId, new MutationFilter(null, null, filter.entrezGeneIds()), projection));
+      }
+    } else {
+      Map<String, List<String>> samplesByProfile = new LinkedHashMap<>();
+      for (SampleMolecularIdentifier smi : filter.sampleMolecularIdentifiers()) {
+        if (smi != null && smi.molecularProfileId() != null && smi.sampleId() != null) {
+          samplesByProfile
+              .computeIfAbsent(smi.molecularProfileId(), k -> new java.util.ArrayList<>())
+              .add(smi.sampleId());
+        }
+      }
+      for (var entry : samplesByProfile.entrySet()) {
+        combined.addAll(
+            loadNumericMolecularDataForProfile(
+                entry.getKey(),
+                new MutationFilter(null, entry.getValue(), filter.entrezGeneIds()),
+                projection));
+      }
     }
-    return ResponseEntity.ok(Collections.emptyList());
+
+    if ("META".equalsIgnoreCase(projection)) {
+      org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+      headers.add(
+          org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.TOTAL_COUNT_HEADER,
+          String.valueOf(combined.size()));
+      return new ResponseEntity<>(headers, org.springframework.http.HttpStatus.OK);
+    }
+    return ResponseEntity.ok(combined);
   }
 
   public record VariantCountIdentifier(Integer entrezGeneId, String keyword) {}

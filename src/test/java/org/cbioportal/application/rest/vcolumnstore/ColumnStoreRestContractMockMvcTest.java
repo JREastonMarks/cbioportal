@@ -94,18 +94,38 @@ class ColumnStoreRestContractMockMvcTest {
             "INSERT INTO clinical_data_derived VALUES ('lgg_ucsf_2014', 'AGE', '42', 42.0, 0, 'PATIENT', 'P02_Pri', 'P02')")
         .update();
 
+    jdbcClient
+        .sql(
+            """
+            CREATE TABLE sample_derived (
+              sample_unique_id VARCHAR(128),
+              patient_unique_id VARCHAR(128),
+              sample_stable_id VARCHAR(64),
+              patient_stable_id VARCHAR(64),
+              cancer_study_identifier VARCHAR(64)
+            )
+            """)
+        .update();
+    jdbcClient
+        .sql(
+            "INSERT INTO sample_derived VALUES ('lgg_ucsf_2014_P01_Pri', 'lgg_ucsf_2014_P01', 'P01_Pri', 'P01', 'lgg_ucsf_2014')")
+        .update();
+
     ColumnStoreTreatmentController treatmentController =
         new ColumnStoreTreatmentController(jdbcClient);
 
     ClinicalDataRepository clinicalDataRepository = mock(ClinicalDataRepository.class);
     when(clinicalDataRepository.fetchClinicalDataSummary(
-            null, null, List.of("lgg_ucsf_2014"), ClinicalDataType.SAMPLE))
+            List.of("lgg_ucsf_2014_P01_Pri"),
+            null,
+            List.of("lgg_ucsf_2014"),
+            ClinicalDataType.SAMPLE))
         .thenReturn(
             List.of(
                 ClinicalData.summary(
                     1, "P01_Pri", "P01", "lgg_ucsf_2014", "CANCER_TYPE", "Glioma")));
     when(clinicalDataRepository.fetchClinicalDataSummary(
-            null, null, List.of("lgg_ucsf_2014"), ClinicalDataType.PATIENT))
+            List.of("lgg_ucsf_2014_P01"), null, List.of("lgg_ucsf_2014"), ClinicalDataType.PATIENT))
         .thenReturn(List.of(ClinicalData.summary(2, null, "P01", "lgg_ucsf_2014", "AGE", "28")));
     ColumnStoreClinicalAttributeAndDataController clinicalTableController =
         new ColumnStoreClinicalAttributeAndDataController(jdbcClient, clinicalDataRepository);

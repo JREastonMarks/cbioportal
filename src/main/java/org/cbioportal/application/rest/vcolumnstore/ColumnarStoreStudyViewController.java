@@ -623,4 +623,55 @@ public class ColumnarStoreStudyViewController {
         SampleTreatmentReportMapper.INSTANCE.toDTO(
             studyViewService.getSampleTreatmentReport(studyViewFilter, projection)));
   }
+
+  @RequestMapping(
+      value = "/genomic-data-bin-counts/fetch",
+      method = RequestMethod.POST,
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @PreAuthorize(
+      "hasPermission(#genomicDataBinCountFilter?.studyViewFilter(), 'StudyViewFilter', 'READ')")
+  public ResponseEntity<List<ClinicalDataCountItemDTO>> fetchGenomicDataBinCounts(
+      @RequestParam(defaultValue = "DYNAMIC")
+          org.cbioportal.domain.studyview.DataBinMethod dataBinMethod,
+      @RequestBody(required = false)
+          org.cbioportal.domain.studyview.GenomicDataBinCountFilter genomicDataBinCountFilter) {
+    if (genomicDataBinCountFilter == null
+        || genomicDataBinCountFilter.studyViewFilter() == null
+        || genomicDataBinCountFilter.genomicDataBinFilters() == null
+        || genomicDataBinCountFilter.genomicDataBinFilters().isEmpty()) {
+      return ResponseEntity.ok(List.of());
+    }
+    return ResponseEntity.ok(
+        ClinicalDataCountItemMapper.INSTANCE.toDTOs(
+            studyViewService.getGenomicDataBinCounts(
+                genomicDataBinCountFilter.studyViewFilter(),
+                genomicDataBinCountFilter.genomicDataBinFilters())));
+  }
+
+  @RequestMapping(
+      value = "/generic-assay-data-bin-counts/fetch",
+      method = RequestMethod.POST,
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @PreAuthorize(
+      "hasPermission(#genericAssayDataBinCountFilter?.studyViewFilter(), 'StudyViewFilter', 'READ')")
+  public ResponseEntity<List<ClinicalDataCountItemDTO>> fetchGenericAssayDataBinCounts(
+      @RequestParam(defaultValue = "DYNAMIC")
+          org.cbioportal.domain.studyview.DataBinMethod dataBinMethod,
+      @RequestBody(required = false)
+          org.cbioportal.domain.studyview.GenericAssayDataBinCountFilter
+              genericAssayDataBinCountFilter) {
+    if (genericAssayDataBinCountFilter == null
+        || genericAssayDataBinCountFilter.studyViewFilter() == null
+        || genericAssayDataBinCountFilter.genericAssayDataBinFilters() == null
+        || genericAssayDataBinCountFilter.genericAssayDataBinFilters().isEmpty()) {
+      return ResponseEntity.ok(List.of());
+    }
+    return ResponseEntity.ok(
+        ClinicalDataCountItemMapper.INSTANCE.toDTOs(
+            studyViewService.getGenericAssayDataBinCounts(
+                genericAssayDataBinCountFilter.studyViewFilter(),
+                genericAssayDataBinCountFilter.genericAssayDataBinFilters())));
+  }
 }

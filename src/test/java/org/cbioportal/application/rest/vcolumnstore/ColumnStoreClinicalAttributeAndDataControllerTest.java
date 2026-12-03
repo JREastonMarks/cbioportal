@@ -48,25 +48,53 @@ class ColumnStoreClinicalAttributeAndDataControllerTest {
 
   @Test
   @SuppressWarnings("unchecked")
-  void fetchClinicalDataTableCombinesSampleAndPatientAttributesByUniqueSampleKey() {
+  void fetchClinicalDataTableFiltersPaginatesAndCombinesSampleAndPatientAttributes() {
+    var ds =
+        new org.springframework.jdbc.datasource.DriverManagerDataSource(
+            "jdbc:h2:mem:cdt_" + java.util.UUID.randomUUID() + ";DB_CLOSE_DELAY=-1", "sa", "");
+    JdbcClient h2 = JdbcClient.create(ds);
+    h2.sql(
+            """
+            CREATE TABLE sample_derived (
+              sample_unique_id VARCHAR(128),
+              patient_unique_id VARCHAR(128),
+              sample_stable_id VARCHAR(64),
+              patient_stable_id VARCHAR(64),
+              cancer_study_identifier VARCHAR(64)
+            )
+            """)
+        .update();
+    h2.sql(
+            "INSERT INTO sample_derived VALUES ('lgg_ucsf_2014_P01_Pri', 'lgg_ucsf_2014_P01', 'P01_Pri', 'P01', 'lgg_ucsf_2014')")
+        .update();
+    h2.sql(
+            "INSERT INTO sample_derived VALUES ('lgg_ucsf_2014_P02_Pri', 'lgg_ucsf_2014_P02', 'P02_Pri', 'P02', 'lgg_ucsf_2014')")
+        .update();
+
     ClinicalData sampleRow =
         ClinicalData.summary(1, "P01_Pri", "P01", "lgg_ucsf_2014", "CANCER_TYPE", "Glioma");
     ClinicalData patientRow = ClinicalData.summary(2, null, "P01", "lgg_ucsf_2014", "AGE", "28");
 
     when(clinicalDataRepository.fetchClinicalDataSummary(
-            null, null, List.of("lgg_ucsf_2014"), ClinicalDataType.SAMPLE))
+            List.of("lgg_ucsf_2014_P01_Pri"),
+            null,
+            List.of("lgg_ucsf_2014"),
+            ClinicalDataType.SAMPLE))
         .thenReturn(List.of(sampleRow));
     when(clinicalDataRepository.fetchClinicalDataSummary(
-            null, null, List.of("lgg_ucsf_2014"), ClinicalDataType.PATIENT))
+            List.of("lgg_ucsf_2014_P01"), null, List.of("lgg_ucsf_2014"), ClinicalDataType.PATIENT))
         .thenReturn(List.of(patientRow));
 
+    var h2Controller =
+        new ColumnStoreClinicalAttributeAndDataController(h2, clinicalDataRepository);
     var filter =
-        new ColumnStoreClinicalAttributeAndDataController.ClinicalDataTableFilter(
-            List.of("lgg_ucsf_2014"), null, null);
+        org.cbioportal.domain.studyview.StudyViewFilter.forSamples(
+            List.of(new org.cbioportal.domain.cohort.SampleIdentifier("lgg_ucsf_2014", "P01_Pri")));
     ResponseEntity<Map<String, Object>> resp =
-        controller.fetchClinicalDataTable(filter, 500, 0, null, "ASC");
+        h2Controller.fetchClinicalDataTable(filter, 500, 0, "", null, "ASC");
 
     assertEquals(200, resp.getStatusCode().value());
+    assertEquals("1", resp.getHeaders().getFirst("total-count"));
     Map<String, List<ClinicalDataDTO>> byKey =
         (Map<String, List<ClinicalDataDTO>>) resp.getBody().get("byUniqueSampleKey");
     assertEquals(1, byKey.size());

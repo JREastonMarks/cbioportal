@@ -38,34 +38,44 @@ class ColumnStoreTreatmentControllerTest {
   void fetchPatientAndSampleTreatmentsWorkWithH2() {
     var ds =
         new org.springframework.jdbc.datasource.DriverManagerDataSource(
-            "jdbc:h2:mem:tr_" + java.util.UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;NON_KEYWORDS=KEY",
+            "jdbc:h2:mem:tr_"
+                + java.util.UUID.randomUUID()
+                + ";DB_CLOSE_DELAY=-1;NON_KEYWORDS=KEY,VALUE",
             "sa",
             "");
     JdbcClient h2 = JdbcClient.create(ds);
     h2.sql(
             """
-            CREATE TABLE treatment (
-              study_id VARCHAR(64),
-              patient_id VARCHAR(64),
-              sample_id VARCHAR(64),
-              treatment_type VARCHAR(64),
-              agent VARCHAR(64),
-              start_date VARCHAR(32),
-              end_date VARCHAR(32)
+            CREATE TABLE clinical_event_data_derived (
+              patient_unique_id VARCHAR(128),
+              key VARCHAR(64),
+              value VARCHAR(128),
+              start_date INT,
+              stop_date INT,
+              event_type VARCHAR(64),
+              event_type_lower VARCHAR(64),
+              cancer_study_identifier VARCHAR(64)
             )
             """)
         .update();
     h2.sql(
-            "INSERT INTO treatment VALUES ('lgg_ucsf_2014', 'P01', 'P01_Pri', 'Chemo', 'TMZ', '0', '100')")
+            "INSERT INTO clinical_event_data_derived VALUES ('lgg_ucsf_2014_P01', 'AGENT', 'TMZ', 0, 100, 'TREATMENT', 'treatment', 'lgg_ucsf_2014')")
         .update();
 
     var h2Controller = new ColumnStoreTreatmentController(h2);
-    assertEquals(1, h2Controller.fetchPatientTreatments(null).getBody().size());
-    assertEquals(1, h2Controller.fetchSampleTreatments(null).getBody().size());
+    var filter =
+        org.cbioportal.domain.studyview.StudyViewFilter.forStudies(List.of("lgg_ucsf_2014"));
+    var patientResp = h2Controller.fetchPatientTreatments("Agent", filter);
+    assertEquals(200, patientResp.getStatusCode().value());
+    assertEquals(1, patientResp.getBody().size());
+    assertEquals("TMZ", patientResp.getBody().get(0).treatment());
+    assertEquals(1, patientResp.getBody().get(0).count());
 
-    h2.sql(
-            "CREATE TABLE clinical_event_data_derived (cancer_study_identifier VARCHAR(64), event_type VARCHAR(64), event_type_lower VARCHAR(64), key VARCHAR(64))")
-        .update();
+    var sampleResp = h2Controller.fetchSampleTreatments("Agent", filter);
+    assertEquals(200, sampleResp.getStatusCode().value());
+    assertEquals(1, sampleResp.getBody().size());
+    assertEquals("TMZ", sampleResp.getBody().get(0).treatment());
+
     assertEquals(
         200,
         h2Controller.displayPatientTreatments(List.of("lgg_ucsf_2014")).getStatusCode().value());
