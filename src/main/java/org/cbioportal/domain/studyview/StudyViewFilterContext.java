@@ -118,7 +118,7 @@ public record StudyViewFilterContext(
     return filteredSampleCompositeKeys().size() >= threshold;
   }
 
-  private boolean hasNonStudyCohortFilters() {
+  public boolean hasNonStudyCohortFilters() {
     return hasNonEmptyNestedList(caseLists)
         || hasNonEmptyNestedList(genomicProfiles)
         || (isNonEmpty(customDataFilters) && customSampleIdentifiers != null)

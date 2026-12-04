@@ -55,7 +55,10 @@ public class ClickHouseCohortCacheService implements CohortMaterializer {
 
   private static final Logger LOG = LoggerFactory.getLogger(ClickHouseCohortCacheService.class);
 
-  private static final int EXPLICIT_INSERT_CHUNK_SIZE = 10_000;
+  // Keep each arrayJoin([...]) INSERT chunk well under ClickHouse's default 256 KiB max_query_size
+  // even for long study_sample composite keys (e.g. msk_impact_50k_2026_P-0000001-T01-IM3).
+  private static final int EXPLICIT_INSERT_CHUNK_SIZE = 2_000;
+  private static final int EXPLICIT_INSERT_MAX_BYTES = 180_000;
 
   private final JdbcClient jdbcClient;
   private final String tableName;
@@ -302,16 +305,27 @@ public class ClickHouseCohortCacheService implements CohortMaterializer {
             + "SELECT :cc_cohortKey, id, toDateTime(:cc_expiresAtEpoch) "
             + "FROM (SELECT arrayJoin([:cc_ids]) AS id)";
 
-    for (int offset = 0; offset < distinctSortedIds.size(); offset += EXPLICIT_INSERT_CHUNK_SIZE) {
-      List<String> chunk =
-          distinctSortedIds.subList(
-              offset, Math.min(offset + EXPLICIT_INSERT_CHUNK_SIZE, distinctSortedIds.size()));
+    int n = distinctSortedIds.size();
+    int offset = 0;
+    while (offset < n) {
+      int end = offset;
+      int approxBytes = 0;
+      while (end < n && (end - offset) < EXPLICIT_INSERT_CHUNK_SIZE) {
+        int idLen = distinctSortedIds.get(end).length() + 4; // quotes + comma + space
+        if (end > offset && approxBytes + idLen > EXPLICIT_INSERT_MAX_BYTES) {
+          break;
+        }
+        approxBytes += idLen;
+        end++;
+      }
+      List<String> chunk = distinctSortedIds.subList(offset, end);
       jdbcClient
           .sql(insertSql)
           .param("cc_cohortKey", physicalKey)
           .param("cc_expiresAtEpoch", expiresEpoch)
           .param("cc_ids", chunk)
           .update();
+      offset = end;
     }
 
     MaterializedCohort cohort = new MaterializedCohort(tableName, physicalKey, false);

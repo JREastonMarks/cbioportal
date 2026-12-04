@@ -35,6 +35,26 @@ public interface AlterationRepository {
   int getEntityProfileCountWithoutPanelData(
       StudyViewFilterContext studyViewFilterContext, String alterationType);
 
+  /**
+   * Consolidated single-query replacement for {@link #getTotalProfiledCounts}, {@link
+   * #getMatchingGenePanelIds}, and {@link #getEntityProfileCountWithoutPanelData}. Returns {@code
+   * null} when not implemented (e.g. mocks), allowing callers to fall back to the 3 individual
+   * methods.
+   */
+  default ProfiledPanelSummary getProfiledPanelSummary(
+      StudyViewFilterContext studyViewFilterContext,
+      String alterationType,
+      List<MolecularProfile> molecularProfiles) {
+    return null;
+  }
+
+  record ProfiledPanelSummary(
+      Map<String, Integer> nonWesProfiledCountsByGene,
+      Map<String, Set<String>> nonWesPanelsByGene,
+      Set<String> wesGenes,
+      boolean hasWes,
+      int wesEntityCount) {}
+
   List<EntityToPanel> getEntityToGenePanels(
       List<String> entityUniqueIds, List<String> profileIds, EnrichmentType enrichmentType);
 

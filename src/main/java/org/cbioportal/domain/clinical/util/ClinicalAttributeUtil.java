@@ -58,40 +58,33 @@ public final class ClinicalAttributeUtil {
   }
 
   /**
-   * Normalizes boolean-like or case-variant categorical values (e.g., TRUE/True/true) into a single
-   * bucket per attribute.
+   * Merges values that differ only in case (TRUE, True, true) into one count. The merged value is
+   * the largest of the spellings by {@link String#compareTo}, so lower case wins: 'True' is picked
+   * from 'TRUE' and 'True', and 'true' from 'TRUE', 'True' and 'true'.
    */
   public static List<ClinicalDataCount> normalizeDataCounts(List<ClinicalDataCount> counts) {
     if (counts == null || counts.isEmpty()) {
       return List.of();
     }
-    Map<String, String> canonicalValueByUpper = new LinkedHashMap<>(counts.size());
-    Map<String, Integer> sumByUpper = new LinkedHashMap<>(counts.size());
-    String attrId = counts.getFirst().attributeId();
-
+    Map<String, ClinicalDataCount> byLowerValue = new LinkedHashMap<>(counts.size());
     for (ClinicalDataCount c : counts) {
-      String val = c.value() == null ? "NA" : c.value();
-      String key = val.toUpperCase();
-      if ("TRUE".equals(key) || "FALSE".equals(key) || "YES".equals(key) || "NO".equals(key)) {
-        canonicalValueByUpper.putIfAbsent(key, capitalizeWord(key));
-      } else {
-        canonicalValueByUpper.putIfAbsent(key, val);
-      }
-      sumByUpper.merge(key, c.count(), Integer::sum);
+      byLowerValue.merge(
+          c.value() == null ? null : c.value().toLowerCase(),
+          c,
+          (a, b) ->
+              new ClinicalDataCount(
+                  a.attributeId() != null ? a.attributeId() : b.attributeId(),
+                  a.value() == null || (b.value() != null && b.value().compareTo(a.value()) > 0)
+                      ? b.value()
+                      : a.value(),
+                  a.count() + b.count()));
     }
-
-    List<ClinicalDataCount> normalized = new ArrayList<>(sumByUpper.size());
-    for (Map.Entry<String, Integer> entry : sumByUpper.entrySet()) {
-      normalized.add(
-          new ClinicalDataCount(
-              attrId, canonicalValueByUpper.get(entry.getKey()), entry.getValue()));
-    }
-    return List.copyOf(normalized);
+    return List.copyOf(byLowerValue.values());
   }
 
   /**
-   * Restores 'NA' counts for requested attributes that returned zero non-NA rows in the filtered
-   * cohort.
+   * Adds an 'NA' count for each requested attribute that has no row in the filtered cohort: the
+   * whole filtered cohort (patients for a patient attribute, samples otherwise) is NA for it.
    */
   public static List<ClinicalDataCountItem> addClinicalDataCountsForMissingAttributes(
       List<ClinicalDataCountItem> existingItems,
@@ -100,53 +93,37 @@ public final class ClinicalAttributeUtil {
       int filteredPatientCount) {
     Set<String> presentAttrIds =
         existingItems.stream().map(ClinicalDataCountItem::attributeId).collect(Collectors.toSet());
-
-    CategorizedClinicalAttributeIds categorized = categorizeClinicalAttributes(attributes);
-    Set<String> patientOnlySet = Set.copyOf(categorized.patientAttributeIds());
-
     List<ClinicalDataCountItem> merged = new ArrayList<>(existingItems);
     Set<String> added = new LinkedHashSet<>();
-
     for (ClinicalAttribute attr : attributes) {
       String attrId = attr.attrId();
       if (!presentAttrIds.contains(attrId) && added.add(attrId)) {
-        int naCount = patientOnlySet.contains(attrId) ? filteredPatientCount : filteredSampleCount;
-        if (naCount > 0) {
-          merged.add(
-              new ClinicalDataCountItem(
-                  attrId, List.of(new ClinicalDataCount(attrId, "NA", naCount))));
-        } else {
-          merged.add(new ClinicalDataCountItem(attrId, List.of()));
-        }
+        int naCount = attr.patientAttribute() ? filteredPatientCount : filteredSampleCount;
+        merged.add(
+            new ClinicalDataCountItem(
+                attrId, List.of(new ClinicalDataCount(attrId, "NA", naCount))));
       }
     }
     return List.copyOf(merged);
   }
 
-  /**
-   * Merges multiple ClinicalDataCountItem entries with the same attributeId (e.g., from sample and
-   * conflicting UNION branches).
-   */
+  /** Sums the counts of identical values within each attribute. */
   public static List<ClinicalDataCountItem> mergeClinicalDataCounts(
       List<ClinicalDataCountItem> items) {
     if (items == null || items.isEmpty()) {
       return List.of();
     }
-    Map<String, List<ClinicalDataCount>> countsByAttr = new LinkedHashMap<>();
+    List<ClinicalDataCountItem> result = new ArrayList<>(items.size());
     for (ClinicalDataCountItem item : items) {
-      countsByAttr
-          .computeIfAbsent(item.attributeId(), k -> new ArrayList<>())
-          .addAll(item.counts());
-    }
-    List<ClinicalDataCountItem> result = new ArrayList<>(countsByAttr.size());
-    for (Map.Entry<String, List<ClinicalDataCount>> entry : countsByAttr.entrySet()) {
-      result.add(new ClinicalDataCountItem(entry.getKey(), normalizeDataCounts(entry.getValue())));
+      Map<String, Integer> sumByValue = new LinkedHashMap<>();
+      for (ClinicalDataCount c : item.counts()) {
+        sumByValue.merge(c.value(), c.count(), Integer::sum);
+      }
+      List<ClinicalDataCount> counts = new ArrayList<>(sumByValue.size());
+      sumByValue.forEach((v, n) -> counts.add(new ClinicalDataCount(item.attributeId(), v, n)));
+      result.add(new ClinicalDataCountItem(item.attributeId(), List.copyOf(counts)));
     }
     return List.copyOf(result);
-  }
-
-  private static String capitalizeWord(String upper) {
-    return upper.charAt(0) + upper.substring(1).toLowerCase();
   }
 
   public record CategorizedClinicalAttributeIds(

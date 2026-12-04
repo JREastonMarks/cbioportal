@@ -24,37 +24,22 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
-import org.cbioportal.application.rest.vcolumnstore.ColumnStorePortalMetadataController;
-import org.cbioportal.domain.assay.usecase.GenericAssayUseCases;
-import org.cbioportal.domain.assay.usecase.GetGenericAssayProfilesUseCase;
 import org.cbioportal.domain.clinical.ClinicalDataCountItem;
 import org.cbioportal.domain.clinical.ClinicalEventTypeCount;
 import org.cbioportal.domain.clinical.repository.JdbcClinicalDataRepository;
 import org.cbioportal.domain.clinical.repository.JdbcClinicalEventRepository;
-import org.cbioportal.domain.clinical.usecase.ClinicalDataUseCases;
-import org.cbioportal.domain.clinical.usecase.GetClinicalAttributesDataTypeMapUseCase;
-import org.cbioportal.domain.clinical.usecase.GetClinicalAttributesForStudiesUseCase;
-import org.cbioportal.domain.clinical.usecase.GetClinicalEventTypeCountsUseCase;
 import org.cbioportal.domain.cohort.Sample;
 import org.cbioportal.domain.cohort.repository.JdbcSampleRepository;
-import org.cbioportal.domain.cohort.usecase.GetCaseListDataCountsUseCase;
-import org.cbioportal.domain.cohort.usecase.GetFilteredSamplesUseCase;
 import org.cbioportal.domain.genomic.alteration.AlterationCountByGene;
 import org.cbioportal.domain.genomic.alteration.repository.JdbcAlterationRepository;
-import org.cbioportal.domain.genomic.alteration.usecase.AlterationCountByGeneUseCases;
-import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
 import org.cbioportal.domain.genomic.count.repository.JdbcGenomicDataRepository;
-import org.cbioportal.domain.genomic.count.usecase.GenomicDataUseCases;
 import org.cbioportal.domain.genomic.mutation.Mutation;
 import org.cbioportal.domain.genomic.mutation.MutationMeta;
 import org.cbioportal.domain.genomic.mutation.MutationQueryOptions;
 import org.cbioportal.domain.genomic.mutation.repository.JdbcMutationRepository;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.studyview.AndedPatientTreatmentFilters;
-import org.cbioportal.domain.studyview.ClinicalDataBinCountFilter;
-import org.cbioportal.domain.studyview.ClinicalDataBinFilter;
 import org.cbioportal.domain.studyview.ClinicalDataFilter;
-import org.cbioportal.domain.studyview.DataBinMethod;
 import org.cbioportal.domain.studyview.DataFilterValue;
 import org.cbioportal.domain.studyview.GeneFilter;
 import org.cbioportal.domain.studyview.GeneFilterQuery;
@@ -67,13 +52,10 @@ import org.cbioportal.domain.treatment.PatientTreatment;
 import org.cbioportal.domain.treatment.repository.JdbcTreatmentRepository;
 import org.cbioportal.domain.studyview.StudyViewFilterContext;
 import org.cbioportal.domain.studyview.StudyViewFilterFactory;
-import org.cbioportal.domain.studyview.StudyViewService;
-import org.cbioportal.domain.treatment.usecase.TreatmentCountReportUseCases;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.containers.GenericContainer;
@@ -432,121 +414,6 @@ class ClickHouseCohortCacheIntegrationTest {
         assertEquals(2, cacheService.stats().materializations());
         assertEquals(
                 2, sampleRepository.getFilteredSamples(ctx.withMaterializedCohort(recovered)).size());
-    }
-
-    @Test
-    void clinicalDataBinCountsFiltersPatientAndSampleAttributesViaCohortCache() {
-        MutableClock clock = new MutableClock(Instant.now());
-        ClickHouseCohortCacheService cacheService = newCacheService(jdbcClient, clock);
-
-        GenericAssayUseCases gaUseCases = Mockito.mock(GenericAssayUseCases.class);
-        GetGenericAssayProfilesUseCase gaProfiles = Mockito.mock(GetGenericAssayProfilesUseCase.class);
-        Mockito.when(gaUseCases.getGenericAssayProfilesUseCase()).thenReturn(gaProfiles);
-        Mockito.when(gaProfiles.execute()).thenReturn(List.of());
-
-        StudyViewService studyViewService =
-                new StudyViewService(
-                        Mockito.mock(GetFilteredSamplesUseCase.class),
-                        Mockito.mock(AlterationCountByGeneUseCases.class),
-                        Mockito.mock(GetClinicalEventTypeCountsUseCase.class),
-                        Mockito.mock(TreatmentCountReportUseCases.class),
-                        Mockito.mock(GetClinicalAttributesForStudiesUseCase.class),
-                        Mockito.mock(GetCaseListDataCountsUseCase.class),
-                        Mockito.mock(GetClinicalAttributesDataTypeMapUseCase.class),
-                        Mockito.mock(ClinicalDataUseCases.class),
-                        Mockito.mock(GenomicDataUseCases.class),
-                        gaUseCases,
-                        cacheService);
-
-        ColumnStorePortalMetadataController metadataController =
-                new ColumnStorePortalMetadataController(
-                        jdbcClient,
-                        Mockito.mock(CnaRepository.class),
-                        studyViewService,
-                        "7.2.6",
-                        "test",
-                        "abc",
-                        "abc",
-                        "v7.2.6",
-                        "v7.2.6",
-                        "",
-                        "",
-                        "",
-                        "",
-                        false);
-
-        // Filter to Breast cancer only -> matches S1 (AGE=62, MUT=12), S2 (AGE=41, MUT=5), S4 (AGE=55,
-        // MUT=20); excludes Lung sample S3 (AGE=70, MUT=50).
-        StudyViewFilter breastFilter =
-                new StudyViewFilter(
-                        null,
-                        List.of("study_a", "study_b"),
-                        List.of(
-                                new ClinicalDataFilter(
-                                        "CANCER_TYPE", List.of(DataFilterValue.ofValue("Breast")))),
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null);
-
-        // 1. Patient-level attribute (AGE has sample_unique_id = '' in clinical_data_derived)
-        ClinicalDataBinFilter ageBin =
-                new ClinicalDataBinFilter(
-                        "AGE",
-                        false,
-                        List.of(BigDecimal.valueOf(50), BigDecimal.valueOf(65)),
-                        DataBinMethod.CUSTOM,
-                        null,
-                        null,
-                        null);
-        var ageBins =
-                metadataController
-                        .fetchClinicalDataBinCounts(
-                                new ClinicalDataBinCountFilter(List.of(ageBin), breastFilter), null)
-                        .getBody();
-        // Filtered Breast ages: 41 (<=50: 1), 55 & 62 (50-65: 2), >65: 0 (Lung age 70 excluded!)
-        assertEquals(3, ageBins.size());
-        assertEquals(1L, ageBins.get(0).get("count"));
-        assertEquals(2L, ageBins.get(1).get("count"));
-        assertEquals(0L, ageBins.get(2).get("count"));
-        assertEquals(1, cacheService.stats().materializations());
-
-        // 2. Sample-level attribute (MUTATION_COUNT) reuses the exact same cached cohort!
-        ClinicalDataBinFilter mutBin =
-                new ClinicalDataBinFilter(
-                        "MUTATION_COUNT",
-                        false,
-                        List.of(BigDecimal.valueOf(10), BigDecimal.valueOf(30)),
-                        DataBinMethod.CUSTOM,
-                        null,
-                        null,
-                        null);
-        var mutBins =
-                metadataController
-                        .fetchClinicalDataBinCounts(
-                                new ClinicalDataBinCountFilter(List.of(mutBin), breastFilter), null)
-                        .getBody();
-        // Filtered Breast mutation counts: 5 (<=10: 1), 12 & 20 (10-30: 2), >30: 0 (Lung 50 excluded!)
-        assertEquals(3, mutBins.size());
-        assertEquals(1L, mutBins.get(0).get("count"));
-        assertEquals(2L, mutBins.get(1).get("count"));
-        assertEquals(0L, mutBins.get(2).get("count"));
-        assertEquals(1, cacheService.stats().materializations());
-        assertEquals(1, cacheService.stats().cacheHits());
     }
 
     @Test

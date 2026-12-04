@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.cbioportal.domain.resource.ResourceColumnFilter;
 import org.cbioportal.domain.resource.ResourceColumnInfo;
@@ -25,6 +26,9 @@ import org.cbioportal.domain.resource.ResourceTableQuery;
 import org.cbioportal.domain.resource.ResourceTableRow;
 import org.cbioportal.domain.resource.ResourceTableTab;
 import org.cbioportal.domain.resource.ResourceTabsRequest;
+import org.cbioportal.domain.studyview.MaterializedCohort;
+import org.cbioportal.infrastructure.cohortcache.ClickHouseCohortCacheService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -157,15 +161,41 @@ public class JdbcResourceDataRepository implements ResourceDataRepository {
          AND rdef.cancer_study_id = rdata.cancer_study_id
       """;
 
+  private static final int LARGE_ID_LIST_THRESHOLD = 1000;
+
   private final JdbcClient jdbcClient;
+  private final ClickHouseCohortCacheService cohortCacheService;
 
   public JdbcResourceDataRepository(JdbcClient jdbcClient) {
+    this(jdbcClient, Optional.empty());
+  }
+
+  @Autowired
+  public JdbcResourceDataRepository(
+      JdbcClient jdbcClient, Optional<ClickHouseCohortCacheService> cohortCacheService) {
     this.jdbcClient = jdbcClient;
+    this.cohortCacheService = cohortCacheService.orElse(null);
+  }
+
+  private boolean hasAnyResourcesInStudies(List<String> studyIds) {
+    String sql =
+        "SELECT 1 FROM resource AS rdata "
+            + "INNER JOIN cancer_study AS cs ON cs.cancer_study_id = rdata.cancer_study_id "
+            + "WHERE cs.cancer_study_identifier IN (:studyIds) LIMIT 1 SETTINGS use_query_cache = 1";
+    return !jdbcClient
+        .sql(sql)
+        .param("studyIds", studyIds)
+        .query((rs, rowNum) -> 1)
+        .list()
+        .isEmpty();
   }
 
   @Override
   public List<ResourceTableTab> getResourceTableTabs(ResourceTabsRequest request) {
     if (request == null || request.studyIds() == null || request.studyIds().isEmpty()) {
+      return List.of();
+    }
+    if (!hasAnyResourcesInStudies(request.studyIds())) {
       return List.of();
     }
     Map<String, Object> params = new LinkedHashMap<>();
@@ -441,7 +471,7 @@ public class JdbcResourceDataRepository implements ResourceDataRepository {
     return Map.copyOf(result);
   }
 
-  private static String buildBaseWhereClause(ResourceTableQuery query, Map<String, Object> params) {
+  private String buildBaseWhereClause(ResourceTableQuery query, Map<String, Object> params) {
     params.put("resourceId", query.resourceId());
     params.put("studyIds", query.studyIds());
 
@@ -481,7 +511,32 @@ public class JdbcResourceDataRepository implements ResourceDataRepository {
     return sql.toString();
   }
 
-  private static void appendCohortScope(
+  private void appendInOrCohortCache(
+      StringBuilder sql,
+      Map<String, Object> params,
+      String columnExpr,
+      String paramName,
+      List<String> ids) {
+    if (cohortCacheService != null && ids != null && ids.size() >= LARGE_ID_LIST_THRESHOLD) {
+      Optional<MaterializedCohort> materialized = cohortCacheService.materializeExplicitIds(ids);
+      if (materialized.isPresent()) {
+        MaterializedCohort cohort = materialized.get();
+        String keyParam = paramName + "_ck";
+        params.put(keyParam, cohort.cohortKey());
+        sql.append(columnExpr)
+            .append(" IN (SELECT sample_unique_id FROM ")
+            .append(cohort.tableName())
+            .append(" WHERE cohort_key = :")
+            .append(keyParam)
+            .append(')');
+        return;
+      }
+    }
+    params.put(paramName, ids);
+    sql.append(columnExpr).append(" IN (:").append(paramName).append(')');
+  }
+
+  private void appendCohortScope(
       StringBuilder sql,
       Map<String, Object> params,
       boolean hasPatients,
@@ -492,36 +547,52 @@ public class JdbcResourceDataRepository implements ResourceDataRepository {
       List<String> patientTuples,
       List<String> sampleTuples) {
     if (hasPatients && hasSamples) {
-      params.put("sampleIds", sampleIds);
-      params.put("patientIds", patientIds);
-      sql.append(" AND ((rdata.sample_id IS NOT NULL AND rdata.sample_id IN (:sampleIds)");
+      sql.append(" AND ((rdata.sample_id IS NOT NULL AND ");
+      appendInOrCohortCache(sql, params, "rdata.sample_id", "sampleIds", sampleIds);
       if (multiStudy) {
-        params.put("sampleTuples", sampleTuples);
-        sql.append(
-            " AND concat(cs.cancer_study_identifier, '_', rdata.sample_id) IN (:sampleTuples)");
+        sql.append(" AND ");
+        appendInOrCohortCache(
+            sql,
+            params,
+            "concat(cs.cancer_study_identifier, '_', rdata.sample_id)",
+            "sampleTuples",
+            sampleTuples);
       }
-      sql.append(") OR (rdata.sample_id IS NULL AND rdata.patient_id IN (:patientIds)");
+      sql.append(") OR (rdata.sample_id IS NULL AND ");
+      appendInOrCohortCache(sql, params, "rdata.patient_id", "patientIds", patientIds);
       if (multiStudy) {
-        params.put("patientTuples", patientTuples);
-        sql.append(
-            " AND concat(cs.cancer_study_identifier, '_', rdata.patient_id) IN (:patientTuples)");
+        sql.append(" AND ");
+        appendInOrCohortCache(
+            sql,
+            params,
+            "concat(cs.cancer_study_identifier, '_', rdata.patient_id)",
+            "patientTuples",
+            patientTuples);
       }
       sql.append("))");
     } else if (hasPatients) {
-      params.put("patientIds", patientIds);
-      sql.append(" AND rdata.patient_id IN (:patientIds)");
+      sql.append(" AND ");
+      appendInOrCohortCache(sql, params, "rdata.patient_id", "patientIds", patientIds);
       if (multiStudy) {
-        params.put("patientTuples", patientTuples);
-        sql.append(
-            " AND concat(cs.cancer_study_identifier, '_', rdata.patient_id) IN (:patientTuples)");
+        sql.append(" AND ");
+        appendInOrCohortCache(
+            sql,
+            params,
+            "concat(cs.cancer_study_identifier, '_', rdata.patient_id)",
+            "patientTuples",
+            patientTuples);
       }
     } else if (hasSamples) {
-      params.put("sampleIds", sampleIds);
-      sql.append(" AND rdata.sample_id IN (:sampleIds)");
+      sql.append(" AND ");
+      appendInOrCohortCache(sql, params, "rdata.sample_id", "sampleIds", sampleIds);
       if (multiStudy) {
-        params.put("sampleTuples", sampleTuples);
-        sql.append(
-            " AND concat(cs.cancer_study_identifier, '_', rdata.sample_id) IN (:sampleTuples)");
+        sql.append(" AND ");
+        appendInOrCohortCache(
+            sql,
+            params,
+            "concat(cs.cancer_study_identifier, '_', rdata.sample_id)",
+            "sampleTuples",
+            sampleTuples);
       }
     }
   }

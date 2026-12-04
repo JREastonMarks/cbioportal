@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -63,14 +64,17 @@ class ColumnStoreGeneControllerTest {
         .update();
     jdbcClient
         .sql(
-            "CREATE TABLE geneset (id INT, name VARCHAR(128), desc_text VARCHAR(256), ref_link VARCHAR(256))")
+            "CREATE TABLE geneset (id INT, external_id VARCHAR(128), name VARCHAR(128), description VARCHAR(256), ref_link VARCHAR(256))")
         .update();
     jdbcClient
-        .sql("INSERT INTO geneset VALUES (1, 'HALLMARK_P53', 'P53 pathway', 'http://ref')")
+        .sql("INSERT INTO geneset VALUES (1, 'M5939', 'HALLMARK_P53', 'P53 pathway', 'http://ref')")
         .update();
 
-    jdbcClient.sql("CREATE TABLE geneset_version (version VARCHAR(64))").update();
-    jdbcClient.sql("INSERT INTO geneset_version VALUES ('v7.5')").update();
+    jdbcClient
+        .sql(
+            "CREATE TABLE info (db_schema_version VARCHAR(32), geneset_version VARCHAR(64), gene_table_version VARCHAR(64))")
+        .update();
+    jdbcClient.sql("INSERT INTO info VALUES ('3.3.0', 'msigdb_v2025.1.Hs', 'hgnc_v7')").update();
     jdbcClient
         .sql(
             "CREATE TABLE geneset_hierarchy_node (node_id INT, node_name VARCHAR(64), parent_id INT)")
@@ -84,13 +88,34 @@ class ColumnStoreGeneControllerTest {
 
   @Test
   void geneEndpointsWorkForJdbcAndRepositoryPaths() {
-    assertEquals(1, controller.getAllGenes(null, "SUMMARY", 0, 100).getBody().size());
-    assertEquals(1, controller.getAllGenes("IDH", "SUMMARY", 0, 100).getBody().size());
-    assertEquals(1, controller.fetchGenes(List.of("IDH1"), "HUGO_GENE_SYMBOL").getBody().size());
-    assertEquals(1, controller.fetchGenes(List.of("3417"), "ENTREZ_GENE_ID").getBody().size());
-    assertTrue(controller.fetchGenes(List.of(), "HUGO_GENE_SYMBOL").getBody().isEmpty());
-
     Gene idh1 = new Gene(3417, "IDH1", "protein-coding");
+    when(geneRepository.getGenes(any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        .thenReturn(List.of(idh1));
+    when(geneRepository.getGenesByHugoGeneSymbols(eq(List.of("IDH1")), any()))
+        .thenReturn(List.of(idh1));
+    when(geneRepository.getGenesByEntrezGeneIds(eq(List.of(3417)), any()))
+        .thenReturn(List.of(idh1));
+    var summary = ProjectionType.SUMMARY;
+    var hugo = ColumnStoreGeneController.GeneIdType.HUGO_GENE_SYMBOL;
+    var entrez = ColumnStoreGeneController.GeneIdType.ENTREZ_GENE_ID;
+    assertEquals(
+        1, controller.getAllGenes(null, null, summary, 100, 0, null, "ASC").getBody().size());
+    assertEquals(
+        1,
+        controller
+            .getAllGenes(
+                "IDH", null, summary, 100, 0, ColumnStoreGeneController.GeneSortBy.cytoband, "ASC")
+            .getBody()
+            .size());
+    assertEquals(1, controller.fetchGenes(List.of("IDH1"), hugo, summary).getBody().size());
+    assertEquals(
+        1,
+        controller
+            .fetchGenes(List.of("3417", "x", "99999999999"), entrez, summary)
+            .getBody()
+            .size());
+    assertTrue(controller.fetchGenes(List.of(), hugo, summary).getBody().isEmpty());
+
     when(geneRepository.getGeneByEntrezGeneId(3417)).thenReturn(Optional.of(idh1));
     when(geneRepository.getGenesByHugoGeneSymbol("IDH1")).thenReturn(List.of(idh1));
     when(geneRepository.getGenesByHugoGeneSymbol("MISSING")).thenReturn(List.of());
@@ -115,9 +140,17 @@ class ColumnStoreGeneControllerTest {
             .getStatusCode()
             .value());
 
+    org.cbioportal.domain.gene.GenePanel gp =
+        new org.cbioportal.domain.gene.GenePanel(1, "IMPACT468", "MSK-IMPACT 468", List.of());
+    when(genePanelRepository.fetchGenePanels(List.of("IMPACT468"), ProjectionType.SUMMARY))
+        .thenReturn(List.of(gp));
+    when(genePanelRepository.getGenePanel("IMPACT468", ProjectionType.DETAILED))
+        .thenReturn(Optional.of(gp));
+    when(genePanelRepository.getGenePanel("NOPE", ProjectionType.DETAILED))
+        .thenReturn(Optional.empty());
     assertEquals(1, controller.fetchGenePanels(List.of("IMPACT468")).getBody().size());
     assertTrue(controller.fetchGenePanels(List.of()).getBody().isEmpty());
-    assertEquals("IMPACT468", controller.getGenePanel("IMPACT468").getBody().genePanelId());
+    assertEquals("IMPACT468", controller.getGenePanel("IMPACT468").getBody().getGenePanelId());
     assertEquals(404, controller.getGenePanel("NOPE").getStatusCode().value());
 
     GenePanelData gpd = mock(GenePanelData.class);
@@ -162,7 +195,7 @@ class ColumnStoreGeneControllerTest {
             .size());
     assertTrue(controller.fetchGenePanelDataInProfile("mp1", null).getBody().isEmpty());
 
-    assertEquals(1, controller.getAllGenesets(null, "SUMMARY").getBody().size());
+    assertEquals(1, controller.getAllGenesets(null, "SUMMARY", 100, 0, "ASC").getBody().size());
     var genesetById = controller.getGeneset("1");
     assertEquals(200, genesetById.getStatusCode().value());
     assertEquals("HALLMARK_P53", genesetById.getBody().name());

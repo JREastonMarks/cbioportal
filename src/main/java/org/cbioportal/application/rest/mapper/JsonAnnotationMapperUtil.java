@@ -16,6 +16,9 @@ public final class JsonAnnotationMapperUtil {
     if (annotationJson == null || annotationJson.isBlank()) {
       return null;
     }
+    if (isEmptyJsonObject(annotationJson)) {
+      return Map.of();
+    }
     try {
       JsonNode root = OBJECT_MAPPER.readTree(annotationJson);
       if (root == null || !root.isObject()) {
@@ -30,6 +33,9 @@ public final class JsonAnnotationMapperUtil {
   public static Map<String, Map<String, Object>> parseNestedNamespaceMap(String annotationJson) {
     if (annotationJson == null || annotationJson.isBlank()) {
       return null;
+    }
+    if (isEmptyJsonObject(annotationJson)) {
+      return Map.of();
     }
     try {
       JsonNode root = OBJECT_MAPPER.readTree(annotationJson);
@@ -49,6 +55,15 @@ public final class JsonAnnotationMapperUtil {
       throw new IllegalArgumentException(
           "Failed to parse nested annotation JSON for namespaceColumns", e);
     }
+  }
+
+  private static boolean isEmptyJsonObject(String s) {
+    int len = s.length();
+    if (len == 2) {
+      return s.charAt(0) == '{' && s.charAt(1) == '}';
+    }
+    String trimmed = s.trim();
+    return trimmed.length() == 2 && trimmed.charAt(0) == '{' && trimmed.charAt(1) == '}';
   }
 
   private static Map<String, Object> toMap(JsonNode objectNode) {

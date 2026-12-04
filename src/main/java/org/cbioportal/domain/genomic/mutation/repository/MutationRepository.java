@@ -22,4 +22,17 @@ public interface MutationRepository {
 
   MutationMeta getMetaMutationsInMultipleMolecularProfiles(
       List<String> molecularProfileIds, List<String> sampleIds, List<Integer> entrezGeneIds);
+
+  default Stream<Mutation> streamMutationsBySampleListId(
+      String molecularProfileId,
+      String sampleListId,
+      List<Integer> entrezGeneIds,
+      MutationQueryOptions mutationQueryOptions) {
+    return Stream.empty();
+  }
+
+  default MutationMeta getMetaMutationsBySampleListId(
+      String molecularProfileId, String sampleListId, List<Integer> entrezGeneIds) {
+    return new MutationMeta(0L, 0L);
+  }
 }

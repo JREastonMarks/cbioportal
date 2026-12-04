@@ -1,5 +1,6 @@
 package org.cbioportal.application.rest.vcolumnstore;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -10,9 +11,10 @@ import jakarta.validation.Valid;
 import java.util.List;
 import org.cbioportal.application.rest.mapper.CoExpressionMapper;
 import org.cbioportal.application.rest.response.CoExpressionDTO;
-import org.cbioportal.domain.genomic.coexpression.CoExpression;
+import org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil;
 import org.cbioportal.domain.genomic.coexpression.CoExpressionFilter;
 import org.cbioportal.domain.genomic.coexpression.usecase.FetchCoExpressionsUseCase;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -22,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 @Tag(name = "Co-Expressions", description = " ")
 @RestController
@@ -30,9 +33,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class ColumnStoreCoExpressionController {
 
   private final FetchCoExpressionsUseCase fetchCoExpressionsUseCase;
+  private final ObjectMapper objectMapper;
 
   public ColumnStoreCoExpressionController(FetchCoExpressionsUseCase fetchCoExpressionsUseCase) {
+    this(fetchCoExpressionsUseCase, new ObjectMapper());
+  }
+
+  @Autowired
+  public ColumnStoreCoExpressionController(
+      FetchCoExpressionsUseCase fetchCoExpressionsUseCase, ObjectMapper objectMapper) {
     this.fetchCoExpressionsUseCase = fetchCoExpressionsUseCase;
+    this.objectMapper = objectMapper;
   }
 
   @PreAuthorize(
@@ -47,7 +58,7 @@ public class ColumnStoreCoExpressionController {
       description = "OK",
       content =
           @Content(array = @ArraySchema(schema = @Schema(implementation = CoExpressionDTO.class))))
-  public ResponseEntity<List<CoExpressionDTO>> fetchCoExpressions(
+  public ResponseEntity<StreamingResponseBody> fetchCoExpressions(
       @Parameter(required = true, description = "Molecular Profile ID A") @RequestParam
           String molecularProfileIdA,
       @Parameter(required = true, description = "Molecular Profile ID B") @RequestParam
@@ -57,25 +68,29 @@ public class ColumnStoreCoExpressionController {
       @Parameter(description = "Threshold") @RequestParam(defaultValue = "0.3") Double threshold) {
 
     if (coExpressionFilter.entrezGeneId() == null) {
-      return ResponseEntity.ok(List.of());
+      return JsonStreamingResponseUtil.streamCollection(
+          objectMapper, CoExpressionDTO.class, List.of(), null);
     }
 
     double thr = threshold != null ? threshold : 0.3;
-    List<CoExpression> coExpressionList =
-        coExpressionFilter.sampleListId() != null
-            ? fetchCoExpressionsUseCase.execute(
-                molecularProfileIdA,
-                molecularProfileIdB,
-                coExpressionFilter.entrezGeneId(),
-                coExpressionFilter.sampleListId(),
-                thr)
-            : fetchCoExpressionsUseCase.execute(
-                molecularProfileIdA,
-                molecularProfileIdB,
-                coExpressionFilter.entrezGeneId(),
-                coExpressionFilter.sampleIds(),
-                thr);
-
-    return ResponseEntity.ok(CoExpressionMapper.INSTANCE.toDTOs(coExpressionList));
+    return JsonStreamingResponseUtil.streamArray(
+        objectMapper,
+        CoExpressionDTO.class,
+        () ->
+            coExpressionFilter.sampleListId() != null
+                ? fetchCoExpressionsUseCase.stream(
+                    molecularProfileIdA,
+                    molecularProfileIdB,
+                    coExpressionFilter.entrezGeneId(),
+                    coExpressionFilter.sampleListId(),
+                    thr)
+                : fetchCoExpressionsUseCase.stream(
+                    molecularProfileIdA,
+                    molecularProfileIdB,
+                    coExpressionFilter.entrezGeneId(),
+                    coExpressionFilter.sampleIds(),
+                    thr),
+        CoExpressionMapper.INSTANCE::toDTO,
+        null);
   }
 }

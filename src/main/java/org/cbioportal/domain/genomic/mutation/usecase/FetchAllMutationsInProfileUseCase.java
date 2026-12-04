@@ -41,4 +41,13 @@ public class FetchAllMutationsInProfileUseCase {
     return mutationRepository.streamMutationsInMultipleMolecularProfiles(
         molecularProfileIds, sampleIds, filter.entrezGeneIds(), options);
   }
+
+  public Stream<Mutation> streamBySampleListId(
+      String molecularProfileId,
+      String sampleListId,
+      List<Integer> entrezGeneIds,
+      MutationQueryOptions options) {
+    return mutationRepository.streamMutationsBySampleListId(
+        molecularProfileId, sampleListId, entrezGeneIds, options);
+  }
 }

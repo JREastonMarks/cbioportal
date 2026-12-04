@@ -45,7 +45,7 @@ public class JdbcMolecularProfileRepository implements MolecularProfileRepositor
             rs.getString(8), // 8: description
             rs.getBoolean(9), // 9: show_profile_in_analysis_tab
             pivotThreshold, // 10: pivot_threshold
-            rs.getInt(11), // 11: sort_order
+            rs.getString(11), // 11: sort_order
             rs.getString(12), // 12: generic_assay_type
             rs.getBoolean(13), // 13: patient_level
             null);
@@ -84,7 +84,7 @@ public class JdbcMolecularProfileRepository implements MolecularProfileRepositor
             rs.getString(8), // 8: description
             rs.getBoolean(9), // 9: show_profile_in_analysis_tab
             pivotThreshold, // 10: pivot_threshold
-            rs.getInt(11), // 11: sort_order
+            rs.getString(11), // 11: sort_order
             rs.getString(12), // 12: generic_assay_type
             rs.getBoolean(13), // 13: patient_level
             studyMeta);

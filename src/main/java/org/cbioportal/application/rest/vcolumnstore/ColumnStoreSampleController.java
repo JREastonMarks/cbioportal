@@ -114,6 +114,7 @@ public class ColumnStoreSampleController {
 
     return JsonStreamingResponseUtil.streamArray(
         objectMapper,
+        SampleDTO.class,
         () ->
             sampleUseCases.getAllSamplesUseCase().stream(
                 keyword, authorizedStudyIds, projection, pageSize, pageNumber, sortBy, direction),
@@ -148,6 +149,7 @@ public class ColumnStoreSampleController {
     }
     return JsonStreamingResponseUtil.streamArray(
         objectMapper,
+        SampleDTO.class,
         () -> sampleUseCases.fetchSamplesUseCase().stream(sampleFilter, projection),
         SampleMapper.INSTANCE::toSampleDTO,
         null);
@@ -179,6 +181,7 @@ public class ColumnStoreSampleController {
     }
     return JsonStreamingResponseUtil.streamArray(
         objectMapper,
+        SampleDTO.class,
         () ->
             sampleUseCases.getAllSamplesInStudyUseCase().stream(
                 studyId, projection, pageSize, pageNumber, sortBy, direction),

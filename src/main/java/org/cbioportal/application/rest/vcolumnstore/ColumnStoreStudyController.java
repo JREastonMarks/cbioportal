@@ -137,7 +137,9 @@ public class ColumnStoreStudyController {
                             authentication, study.cancerStudyIdentifier(), "CancerStudyId", "READ");
                   }
                   hasReadPermission &= !unavailable.containsKey(study.cancerStudyIdentifier());
-                  return CancerStudyMetadataMapper.INSTANCE.toDto(study, hasReadPermission);
+                  return applyProjection(
+                      CancerStudyMetadataMapper.INSTANCE.toDto(study, hasReadPermission),
+                      projection);
                 })
             .toList();
 
@@ -172,9 +174,45 @@ public class ColumnStoreStudyController {
     List<CancerStudyMetadataDTO> responseBody =
         studies.stream()
             .filter(s -> idSet.contains(s.cancerStudyIdentifier()))
-            .map(s -> CancerStudyMetadataMapper.INSTANCE.toDto(s, true))
+            .map(
+                s -> applyProjection(CancerStudyMetadataMapper.INSTANCE.toDto(s, true), projection))
             .toList();
     return ResponseEntity.ok(responseBody);
+  }
+
+  private static CancerStudyMetadataDTO applyProjection(
+      CancerStudyMetadataDTO dto, ProjectionType projection) {
+    if (projection == ProjectionType.DETAILED) {
+      return dto;
+    }
+    return new CancerStudyMetadataDTO(
+        dto.studyId(),
+        dto.cancerTypeId(),
+        dto.name(),
+        dto.description(),
+        dto.publicStudy(),
+        dto.pmid(),
+        dto.citation(),
+        dto.groups(),
+        dto.status(),
+        dto.importDate(),
+        dto.allSampleCount(),
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        dto.referenceGenome(),
+        null,
+        null,
+        null,
+        dto.readPermission(),
+        dto.resourceCounts());
   }
 
   @RequestMapping(method = RequestMethod.GET, value = "/studies/meta")

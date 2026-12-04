@@ -27,14 +27,29 @@ abstract class AbstractAlterationCountByGeneUseCase {
   protected record ProfiledMetadata(
       Map<String, Integer> profiledCountsByGene,
       Map<String, Set<String>> matchingPanelIdsByGene,
+      Set<String> wesGenes,
+      boolean hasWes,
       int wesEntityCount) {
+
+    private static final Set<String> WES_ONLY = Set.of("WES");
 
     public int totalProfiledForGene(String hugoGeneSymbol) {
       return profiledCountsByGene.getOrDefault(hugoGeneSymbol, 0) + wesEntityCount;
     }
 
     public Set<String> panelsForGene(String hugoGeneSymbol) {
-      return matchingPanelIdsByGene.getOrDefault(hugoGeneSymbol, Set.of());
+      Set<String> nonWes = matchingPanelIdsByGene.get(hugoGeneSymbol);
+      boolean inWes = hasWes && wesGenes.contains(hugoGeneSymbol);
+      if (nonWes == null || nonWes.isEmpty()) {
+        return inWes ? WES_ONLY : Set.of();
+      }
+      if (!inWes || nonWes.contains("WES")) {
+        return nonWes;
+      }
+      Set<String> merged = new java.util.LinkedHashSet<>(nonWes.size() + 1);
+      merged.addAll(nonWes);
+      merged.add("WES");
+      return merged;
     }
   }
 
@@ -43,6 +58,18 @@ abstract class AbstractAlterationCountByGeneUseCase {
     List<MolecularProfile> firstPerStudy =
         getFirstMolecularProfileGroupedByStudy(studyViewFilterContext, alterationType);
     String altTypeStr = alterationType.name();
+
+    AlterationRepository.ProfiledPanelSummary consolidated =
+        alterationRepository.getProfiledPanelSummary(
+            studyViewFilterContext, altTypeStr, firstPerStudy);
+    if (consolidated != null) {
+      return new ProfiledMetadata(
+          consolidated.nonWesProfiledCountsByGene(),
+          consolidated.nonWesPanelsByGene(),
+          consolidated.wesGenes(),
+          consolidated.hasWes(),
+          consolidated.wesEntityCount());
+    }
 
     Map<String, Integer> profiledCountsMap =
         alterationRepository.getTotalProfiledCounts(
@@ -53,7 +80,8 @@ abstract class AbstractAlterationCountByGeneUseCase {
         alterationRepository.getEntityProfileCountWithoutPanelData(
             studyViewFilterContext, altTypeStr);
 
-    return new ProfiledMetadata(profiledCountsMap, matchingPanelIdsMap, wesEntityCount);
+    return new ProfiledMetadata(
+        profiledCountsMap, matchingPanelIdsMap, Set.of(), false, wesEntityCount);
   }
 
   private List<MolecularProfile> getFirstMolecularProfileGroupedByStudy(

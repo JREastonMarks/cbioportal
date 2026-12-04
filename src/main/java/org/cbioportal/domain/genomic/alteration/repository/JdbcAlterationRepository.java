@@ -1,12 +1,17 @@
 package org.cbioportal.domain.genomic.alteration.repository;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import org.cbioportal.domain.common.CountMeta;
 import org.cbioportal.domain.gene.GenePanelMapping;
 import org.cbioportal.domain.genomic.alteration.AlterationCountByGene;
@@ -82,6 +87,15 @@ public class JdbcAlterationRepository implements AlterationRepository {
       (rs, rowNum) -> new CountMeta(rs.getLong(1));
 
   private final JdbcClient jdbcClient;
+
+  // Gene panel -> set of gene symbols (upper-cased/raw) is immutable per deployment;
+  // caching avoids transferring ~44.8k (gene, 'WES') rows over JDBC on every mutated-genes request.
+  private final Cache<String, Set<String>> panelGenesCache =
+      Caffeine.newBuilder().maximumSize(256).expireAfterWrite(10, TimeUnit.MINUTES).build();
+
+  // MutSig q-values per study are immutable reference data for a loaded study.
+  private final Cache<String, List<MutSigResult>> mutSigCache =
+      Caffeine.newBuilder().maximumSize(512).expireAfterWrite(10, TimeUnit.MINUTES).build();
 
   private static String appendStudyScope(
       StudyViewFilterContext ctx, String column, Map<String, Object> params) {
@@ -314,6 +328,102 @@ public class JdbcAlterationRepository implements AlterationRepository {
   }
 
   @Override
+  public ProfiledPanelSummary getProfiledPanelSummary(
+      StudyViewFilterContext studyViewFilterContext,
+      String alterationType,
+      List<MolecularProfile> molecularProfiles) {
+    Map<String, Object> params = new LinkedHashMap<>();
+    params.put("alt_type", alterationType);
+    String studyScope = appendStudyScope(studyViewFilterContext, "cancer_study_identifier", params);
+    String sampleFilter =
+        StudyViewFilterSqlBuilder.applyUsingSampleId(
+            "sample_unique_id", studyViewFilterContext, params);
+
+    boolean hasProfiles = molecularProfiles != null && !molecularProfiles.isEmpty();
+    String profileCountExpr;
+    if (hasProfiles) {
+      List<String> profileIds =
+          molecularProfiles.stream().map(MolecularProfile::molecularProfileId).toList();
+      params.put("alt_profileIds", profileIds);
+      profileCountExpr = "cast(countIf(genetic_profile_id IN (:alt_profileIds)) AS Int32)";
+    } else {
+      profileCountExpr = "cast(COUNT(*) AS Int32)";
+    }
+
+    StringBuilder sql =
+        new StringBuilder("SELECT gene_panel_id, cast(COUNT(DISTINCT sample_unique_id) AS Int32), ")
+            .append(profileCountExpr)
+            .append(" FROM sample_to_gene_panel_derived WHERE alteration_type = :alt_type");
+    if (!studyScope.isEmpty()) {
+      sql.append(" AND ").append(studyScope, 0, studyScope.length() - 5);
+    }
+    sql.append(" AND ")
+        .append(sampleFilter)
+        .append(" GROUP BY gene_panel_id SETTINGS use_query_cache = 1");
+
+    int[] wesCountHolder = {0};
+    boolean[] hasWesHolder = {false};
+    Map<String, Integer> nonWesPanelSampleCounts = new LinkedHashMap<>();
+
+    jdbcClient
+        .sql(sql.toString())
+        .params(params)
+        .query(
+            (rs, rowNum) -> {
+              String panelId = rs.getString(1);
+              int distinctSamples = rs.getInt(2);
+              int profileMatchedCnt = rs.getInt(3);
+              if ("WES".equals(panelId)) {
+                hasWesHolder[0] = true;
+                wesCountHolder[0] = distinctSamples;
+              } else if (panelId != null && !panelId.isEmpty()) {
+                nonWesPanelSampleCounts.put(panelId, profileMatchedCnt);
+              }
+              return null;
+            })
+        .list();
+
+    Set<String> wesGenes = hasWesHolder[0] ? loadGenesForPanel("WES") : Set.of();
+
+    if (nonWesPanelSampleCounts.isEmpty()) {
+      return new ProfiledPanelSummary(
+          Map.of(), Map.of(), wesGenes, hasWesHolder[0], wesCountHolder[0]);
+    }
+
+    Map<String, Integer> nonWesProfiledByGene = new HashMap<>();
+    Map<String, Set<String>> nonWesPanelsByGene = new HashMap<>();
+    for (Map.Entry<String, Integer> entry : nonWesPanelSampleCounts.entrySet()) {
+      String panelId = entry.getKey();
+      int count = entry.getValue();
+      for (String gene : loadGenesForPanel(panelId)) {
+        if (count > 0) {
+          nonWesProfiledByGene.merge(gene, count, Integer::sum);
+        }
+        nonWesPanelsByGene.computeIfAbsent(gene, k -> new LinkedHashSet<>()).add(panelId);
+      }
+    }
+
+    return new ProfiledPanelSummary(
+        nonWesProfiledByGene, nonWesPanelsByGene, wesGenes, hasWesHolder[0], wesCountHolder[0]);
+  }
+
+  private Set<String> loadGenesForPanel(String genePanelId) {
+    return panelGenesCache.get(
+        genePanelId,
+        id -> {
+          List<String> genes =
+              jdbcClient
+                  .sql(
+                      "SELECT gene FROM gene_panel_to_gene_derived "
+                          + "WHERE gene_panel_id = :panelId SETTINGS use_query_cache = 1")
+                  .param("panelId", id)
+                  .query((rs, rowNum) -> rs.getString(1))
+                  .list();
+          return Set.copyOf(new HashSet<>(genes));
+        });
+  }
+
+  @Override
   public List<EntityToPanel> getEntityToGenePanels(
       List<String> entityUniqueIds, List<String> profileIds, EnrichmentType enrichmentType) {
     if (entityUniqueIds == null
@@ -383,6 +493,15 @@ public class JdbcAlterationRepository implements AlterationRepository {
 
   @Override
   public List<MutSigResult> getSignificantlyMutatedGenes(
+      String studyId, int pageSize, int pageNumber, String sortBy, String direction) {
+    if (pageSize <= 0 && pageNumber <= 0 && (sortBy == null || sortBy.isBlank())) {
+      return mutSigCache.get(
+          studyId, k -> querySignificantlyMutatedGenes(studyId, 0, 0, null, "ASC"));
+    }
+    return querySignificantlyMutatedGenes(studyId, pageSize, pageNumber, sortBy, direction);
+  }
+
+  private List<MutSigResult> querySignificantlyMutatedGenes(
       String studyId, int pageSize, int pageNumber, String sortBy, String direction) {
     StringBuilder sql =
         new StringBuilder(

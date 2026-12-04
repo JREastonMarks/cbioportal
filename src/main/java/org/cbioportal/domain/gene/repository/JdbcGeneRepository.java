@@ -14,6 +14,7 @@ import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.gene.Gene;
 import org.cbioportal.domain.gene.GeneAlias;
 import org.cbioportal.domain.gene.GeneSortField;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -56,8 +57,12 @@ public class JdbcGeneRepository implements GeneRepository {
   private final Cache<String, List<GeneAlias>> allAliasesCache =
       Caffeine.newBuilder().expireAfterWrite(5, TimeUnit.MINUTES).maximumSize(1).build();
 
-  public JdbcGeneRepository(JdbcClient jdbcClient) {
+  private final String referenceGenome;
+
+  public JdbcGeneRepository(
+      JdbcClient jdbcClient, @Value("${ucsc.build:hg19}") String referenceGenome) {
     this.jdbcClient = jdbcClient;
+    this.referenceGenome = referenceGenome;
   }
 
   @Override
@@ -96,22 +101,34 @@ public class JdbcGeneRepository implements GeneRepository {
                 ? "SELECT gene.entrez_gene_id, gene.hugo_gene_symbol FROM gene"
                 : "SELECT gene.entrez_gene_id, gene.hugo_gene_symbol, gene.type FROM gene");
     Map<String, Object> params = new LinkedHashMap<>();
+    boolean sorted = sortBy != null && !sortBy.isBlank() && !idOnly;
+    if (sorted && GeneSortField.needsLocation(sortBy)) {
+      sql.append(
+          " LEFT JOIN (SELECT rgg.entrez_gene_id AS entrez_gene_id, rgg.cytoband AS cytoband,"
+              + " rgg.end - rgg.start AS length FROM reference_genome_gene rgg"
+              + " INNER JOIN reference_genome rg ON rg.reference_genome_id = rgg.reference_genome_id"
+              + " WHERE lower(rg.name) = lower(:genome)) loc"
+              + " ON loc.entrez_gene_id = gene.entrez_gene_id");
+      params.put("genome", referenceGenome);
+    }
 
     appendJoinAndWhere(sql, params, keyword, alias);
 
     if (keyword != null && !keyword.isBlank()) {
-      params.put("keywordPrefix", keyword.trim() + "%");
+      params.put("keywordPrefix", keyword + "%");
       sql.append(
-          " ORDER BY CASE WHEN gene.hugo_gene_symbol ILIKE :keywordPrefix THEN 0 ELSE 1 END, "
+          " ORDER BY CASE WHEN gene.hugo_gene_symbol LIKE :keywordPrefix THEN 0 ELSE 1 END, "
               + "gene.hugo_gene_symbol ASC");
-    } else if (idOnly) {
-      sql.append(" ORDER BY gene.entrez_gene_id ASC");
-    } else if (sortBy != null && !sortBy.isBlank()) {
+    } else if (sorted) {
       String safeColumn = GeneSortField.resolveSqlColumnOrDefault(sortBy);
       String safeDir = "DESC".equalsIgnoreCase(direction) ? "DESC" : "ASC";
-      sql.append(" ORDER BY ").append(safeColumn).append(' ').append(safeDir);
+      sql.append(" ORDER BY ")
+          .append(safeColumn)
+          .append(' ')
+          .append(safeDir)
+          .append(", gene.entrez_gene_id ASC");
     } else {
-      sql.append(" ORDER BY gene.hugo_gene_symbol ASC");
+      sql.append(" ORDER BY gene.entrez_gene_id ASC");
     }
 
     if (pageSize > 0) {

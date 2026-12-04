@@ -11,9 +11,9 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.util.Collection;
-import org.cbioportal.application.rest.mapper.MutationMapper;
 import org.cbioportal.application.rest.response.MutationDTO;
 import org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil;
+import org.cbioportal.application.rest.streaming.MutationJsonWriter;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.genomic.mutation.MutationMeta;
 import org.cbioportal.domain.genomic.mutation.MutationMultipleStudyFilter;
@@ -95,10 +95,10 @@ public class ColumnStoreMutationController {
     MutationQueryOptions options =
         new MutationQueryOptions(projection, pageSize, pageNumber, sortBy, direction, false);
 
-    return JsonStreamingResponseUtil.streamArray(
+    return JsonStreamingResponseUtil.streamArrayWithWriter(
         objectMapper,
         () -> mutationUseCases.fetchAllMutationsInProfileUseCase().stream(filter, options),
-        MutationMapper.INSTANCE::toMutationDTO,
+        MutationJsonWriter::write,
         null);
   }
 }

@@ -1,6 +1,5 @@
 package org.cbioportal.application.rest.vcolumnstore;
 
-import java.util.Collections;
 import java.util.List;
 import org.cbioportal.application.rest.mapper.ClinicalDataMapper;
 import org.cbioportal.application.rest.response.ClinicalDataDTO;
@@ -9,6 +8,7 @@ import org.cbioportal.domain.clinical.ClinicalDataType;
 import org.cbioportal.domain.clinical.repository.ClinicalDataRepository;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,6 +21,17 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api")
 public class ColumnStoreClinicalAttributeAndDataController {
+
+  private static final RowMapper<ClinicalAttributeDTO> CLINICAL_ATTRIBUTE_ROW_MAPPER =
+      (rs, rowNum) ->
+          new ClinicalAttributeDTO(
+              rs.getString(1),
+              rs.getString(2),
+              rs.getString(3),
+              rs.getString(4),
+              rs.getString(5),
+              rs.getBoolean(6),
+              rs.getString(7));
 
   private final JdbcClient jdbcClient;
   private final ClinicalDataRepository clinicalDataRepository;
@@ -42,7 +53,17 @@ public class ColumnStoreClinicalAttributeAndDataController {
 
   @GetMapping(value = "/clinical-attributes", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<ClinicalAttributeDTO>> getAllClinicalAttributes(
-      @RequestParam(required = false) String studyId) {
+      @RequestParam(required = false) String studyId,
+      @RequestParam(defaultValue = "10000000") int pageSize,
+      @RequestParam(defaultValue = "0") int pageNumber,
+      @RequestParam(required = false) String sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
+    String dir =
+        (sortBy != null && !sortBy.isBlank() && "DESC".equalsIgnoreCase(direction))
+            ? "DESC"
+            : "ASC";
+    int safeSize = Math.max(1, pageSize);
+    int offset = Math.max(0, pageNumber) * safeSize;
     String sql =
         studyId == null || studyId.isBlank()
             ? """
@@ -56,8 +77,10 @@ public class ColumnStoreClinicalAttributeAndDataController {
                   toString(ca.priority) AS priority
               FROM clinical_attribute_meta ca
               INNER JOIN cancer_study cs ON ca.cancer_study_id = cs.cancer_study_id
-              LIMIT 1000
+              ORDER BY ca.attr_id %s, cs.cancer_study_identifier ASC
+              LIMIT :limit OFFSET :offset
               """
+                .formatted(dir)
             : """
               SELECT
                   ca.attr_id AS clinical_attribute_id,
@@ -70,28 +93,20 @@ public class ColumnStoreClinicalAttributeAndDataController {
               FROM clinical_attribute_meta ca
               INNER JOIN cancer_study cs ON ca.cancer_study_id = cs.cancer_study_id
               WHERE cs.cancer_study_identifier = :studyId
-              """;
-    try {
-      var spec = jdbcClient.sql(sql);
-      if (studyId != null && !studyId.isBlank()) {
-        spec.param("studyId", studyId);
-      }
-      List<ClinicalAttributeDTO> list =
-          spec.query(
-                  (rs, rowNum) ->
-                      new ClinicalAttributeDTO(
-                          rs.getString("clinical_attribute_id"),
-                          rs.getString("study_id"),
-                          rs.getString("display_name"),
-                          rs.getString("description"),
-                          rs.getString("datatype"),
-                          rs.getBoolean("patient_attribute"),
-                          rs.getString("priority")))
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+              ORDER BY ca.attr_id %s
+              LIMIT :limit OFFSET :offset
+              """
+                .formatted(dir);
+    var spec = jdbcClient.sql(sql).param("limit", safeSize).param("offset", offset);
+    if (studyId != null && !studyId.isBlank()) {
+      spec.param("studyId", studyId);
     }
+    List<ClinicalAttributeDTO> list = spec.query(CLINICAL_ATTRIBUTE_ROW_MAPPER).list();
+    return ResponseEntity.ok(list);
+  }
+
+  public ResponseEntity<List<ClinicalAttributeDTO>> getAllClinicalAttributes(String studyId) {
+    return getAllClinicalAttributes(studyId, 10000000, 0, null, "ASC");
   }
 
   @PostMapping(
@@ -117,34 +132,25 @@ public class ColumnStoreClinicalAttributeAndDataController {
         INNER JOIN cancer_study cs ON ca.cancer_study_id = cs.cancer_study_id
         WHERE cs.cancer_study_identifier IN (:studyIds)
         """;
-    try {
-      List<ClinicalAttributeDTO> list =
-          jdbcClient
-              .sql(sql)
-              .param("studyIds", studyIds)
-              .query(
-                  (rs, rowNum) ->
-                      new ClinicalAttributeDTO(
-                          rs.getString("clinical_attribute_id"),
-                          rs.getString("study_id"),
-                          rs.getString("display_name"),
-                          rs.getString("description"),
-                          rs.getString("datatype"),
-                          rs.getBoolean("patient_attribute"),
-                          rs.getString("priority")))
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    List<ClinicalAttributeDTO> list =
+        jdbcClient.sql(sql).param("studyIds", studyIds).query(CLINICAL_ATTRIBUTE_ROW_MAPPER).list();
+    return ResponseEntity.ok(list);
   }
 
   @GetMapping(
       value = "/studies/{studyId}/clinical-attributes",
       produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<ClinicalAttributeDTO>> getClinicalAttributesByStudy(
-      @PathVariable String studyId) {
-    return getAllClinicalAttributes(studyId);
+      @PathVariable String studyId,
+      @RequestParam(defaultValue = "10000000") int pageSize,
+      @RequestParam(defaultValue = "0") int pageNumber,
+      @RequestParam(required = false) String sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
+    return getAllClinicalAttributes(studyId, pageSize, pageNumber, sortBy, direction);
+  }
+
+  public ResponseEntity<List<ClinicalAttributeDTO>> getClinicalAttributesByStudy(String studyId) {
+    return getAllClinicalAttributes(studyId, 10000000, 0, null, "ASC");
   }
 
   @GetMapping(
@@ -171,16 +177,7 @@ public class ColumnStoreClinicalAttributeAndDataController {
         .sql(sql)
         .param("studyId", studyId)
         .param("attrId", clinicalAttributeId)
-        .query(
-            (rs, rowNum) ->
-                new ClinicalAttributeDTO(
-                    rs.getString("clinical_attribute_id"),
-                    rs.getString("study_id"),
-                    rs.getString("display_name"),
-                    rs.getString("description"),
-                    rs.getString("datatype"),
-                    rs.getBoolean("patient_attribute"),
-                    rs.getString("priority")))
+        .query(CLINICAL_ATTRIBUTE_ROW_MAPPER)
         .optional()
         .map(ResponseEntity::ok)
         .orElseGet(() -> ResponseEntity.notFound().build());
@@ -193,8 +190,12 @@ public class ColumnStoreClinicalAttributeAndDataController {
       @PathVariable String studyId,
       @RequestParam(required = false) String attributeId,
       @RequestParam(required = false, defaultValue = "SAMPLE") String clinicalDataType,
+      @RequestParam(defaultValue = "SUMMARY")
+          org.cbioportal.domain.common.ProjectionType projection,
       @RequestParam(defaultValue = "0") int pageNumber,
-      @RequestParam(defaultValue = "10000000") int pageSize) {
+      @RequestParam(defaultValue = "10000000") int pageSize,
+      @RequestParam(required = false) String sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
     ClinicalDataType type =
         "PATIENT".equalsIgnoreCase(clinicalDataType)
             ? ClinicalDataType.PATIENT
@@ -202,15 +203,34 @@ public class ColumnStoreClinicalAttributeAndDataController {
     List<String> attrIds =
         (attributeId != null && !attributeId.isBlank()) ? List.of(attributeId) : null;
     List<ClinicalData> data =
-        clinicalDataRepository.fetchClinicalDataSummary(null, attrIds, List.of(studyId), type);
-    int fromIndex = Math.min(pageNumber * pageSize, data.size());
-    int toIndex = Math.min(fromIndex + pageSize, data.size());
-    List<ClinicalDataDTO> result =
-        data.subList(fromIndex, toIndex).stream()
-            .map(ClinicalDataMapper.INSTANCE::toClinicalDataDTO)
-            .toList();
-    return ResponseEntity.ok(result);
+        clinicalDataRepository.fetchClinicalDataPaged(
+            null,
+            attrIds,
+            List.of(studyId),
+            type,
+            projection,
+            pageSize,
+            pageNumber,
+            sortBy,
+            direction);
+    return ResponseEntity.ok(
+        data.stream().map(ClinicalDataMapper.INSTANCE::toClinicalDataDTO).toList());
   }
+
+  public ResponseEntity<List<ClinicalDataDTO>> getClinicalDataInStudy(
+      String studyId, String attributeId, String clinicalDataType, int pageNumber, int pageSize) {
+    return getClinicalDataInStudy(
+        studyId,
+        attributeId,
+        clinicalDataType,
+        org.cbioportal.domain.common.ProjectionType.SUMMARY,
+        pageNumber,
+        pageSize,
+        null,
+        "ASC");
+  }
+
+  public record ClinicalDataSingleStudyFilter(List<String> ids, List<String> attributeIds) {}
 
   @PostMapping(
       value = "/studies/{studyId}/clinical-data/fetch",
@@ -219,68 +239,23 @@ public class ColumnStoreClinicalAttributeAndDataController {
   public ResponseEntity<List<ClinicalDataDTO>> fetchClinicalDataInStudy(
       @PathVariable String studyId,
       @RequestParam(required = false, defaultValue = "SAMPLE") String clinicalDataType,
-      @RequestBody(required = false) Object filter) {
-    return getClinicalDataInStudy(studyId, null, clinicalDataType, 0, 10000000);
-  }
-
-  public record ClinicalDataTableFilter(
-      List<String> studyIds, List<String> sampleIds, List<String> attributeIds) {}
-
-  @PostMapping(
-      value = "/clinical-data-table/fetch",
-      consumes = MediaType.APPLICATION_JSON_VALUE,
-      produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<java.util.Map<String, Object>> fetchClinicalDataTable(
-      @RequestBody(required = false) ClinicalDataTableFilter filter,
-      @RequestParam(defaultValue = "500") int pageSize,
-      @RequestParam(defaultValue = "0") int pageNumber,
-      @RequestParam(required = false) String sortBy,
-      @RequestParam(defaultValue = "ASC") String direction) {
-    if (filter == null || filter.studyIds() == null || filter.studyIds().isEmpty()) {
-      return ResponseEntity.ok(java.util.Map.of("byUniqueSampleKey", java.util.Map.of()));
-    }
-    List<ClinicalData> sampleData =
-        clinicalDataRepository.fetchClinicalDataSummary(
-            null, filter.attributeIds(), filter.studyIds(), ClinicalDataType.SAMPLE);
-    List<ClinicalData> patientData =
-        clinicalDataRepository.fetchClinicalDataSummary(
-            null, filter.attributeIds(), filter.studyIds(), ClinicalDataType.PATIENT);
-
-    java.util.Map<String, List<ClinicalDataDTO>> patientByKey = new java.util.LinkedHashMap<>();
-    for (ClinicalData cd : patientData) {
-      ClinicalDataDTO dto = ClinicalDataMapper.INSTANCE.toClinicalDataDTO(cd);
-      patientByKey
-          .computeIfAbsent(dto.studyId() + ":" + dto.patientId(), k -> new java.util.ArrayList<>())
-          .add(dto);
-    }
-
-    java.util.Map<String, List<ClinicalDataDTO>> bySampleKey = new java.util.LinkedHashMap<>();
-    java.util.Map<String, String> sampleToPatientKey = new java.util.LinkedHashMap<>();
-    for (ClinicalData cd : sampleData) {
-      ClinicalDataDTO dto = ClinicalDataMapper.INSTANCE.toClinicalDataDTO(cd);
-      if (dto.uniqueSampleKey() == null) {
-        continue;
-      }
-      bySampleKey.computeIfAbsent(dto.uniqueSampleKey(), k -> new java.util.ArrayList<>()).add(dto);
-      sampleToPatientKey.putIfAbsent(dto.uniqueSampleKey(), dto.studyId() + ":" + dto.patientId());
-    }
-
-    for (var entry : bySampleKey.entrySet()) {
-      String pKey = sampleToPatientKey.get(entry.getKey());
-      List<ClinicalDataDTO> pRows = patientByKey.get(pKey);
-      if (pRows != null) {
-        entry.getValue().addAll(pRows);
-      }
-    }
-
-    List<String> keys = new java.util.ArrayList<>(bySampleKey.keySet());
-    int fromIndex = Math.min(pageNumber * pageSize, keys.size());
-    int toIndex = Math.min(fromIndex + pageSize, keys.size());
-    java.util.Map<String, List<ClinicalDataDTO>> paged = new java.util.LinkedHashMap<>();
-    for (String k : keys.subList(fromIndex, toIndex)) {
-      paged.put(k, bySampleKey.get(k));
-    }
-
-    return ResponseEntity.ok(java.util.Map.of("byUniqueSampleKey", paged));
+      @RequestBody(required = false) ClinicalDataSingleStudyFilter filter) {
+    ClinicalDataType type =
+        "PATIENT".equalsIgnoreCase(clinicalDataType)
+            ? ClinicalDataType.PATIENT
+            : ClinicalDataType.SAMPLE;
+    List<String> uniqueIds =
+        (filter != null && filter.ids() != null && !filter.ids().isEmpty())
+            ? filter.ids().stream().map(id -> studyId + "_" + id).toList()
+            : null;
+    List<String> attrIds =
+        (filter != null && filter.attributeIds() != null && !filter.attributeIds().isEmpty())
+            ? filter.attributeIds()
+            : null;
+    List<ClinicalData> data =
+        clinicalDataRepository.fetchClinicalDataSummary(uniqueIds, attrIds, List.of(studyId), type);
+    List<ClinicalDataDTO> result =
+        data.stream().map(ClinicalDataMapper.INSTANCE::toClinicalDataDTO).toList();
+    return ResponseEntity.ok(result);
   }
 }

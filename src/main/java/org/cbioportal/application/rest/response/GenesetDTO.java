@@ -1,9 +1,6 @@
 package org.cbioportal.application.rest.response;
 
-public record GenesetDTO(
-    Long id,
-    String name,
-    String description,
-    String externalDataSourceName,
-    String version,
-    String refLink) {}
+import com.fasterxml.jackson.annotation.JsonInclude;
+
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record GenesetDTO(String genesetId, String name, String description, String refLink) {}

@@ -593,7 +593,7 @@ public class JdbcSampleRepository implements SampleRepository {
       String safeDir = "DESC".equalsIgnoreCase(direction) ? "DESC" : "ASC";
       sql.append(" ORDER BY ").append(safeCol).append(' ').append(safeDir);
     } else {
-      sql.append(" ORDER BY sample_stable_id ASC");
+      sql.append(" ORDER BY sample_derived.cancer_study_identifier ASC, sample_stable_id ASC");
     }
 
     if (pageSize > 0) {

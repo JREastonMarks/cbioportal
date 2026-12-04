@@ -32,19 +32,24 @@ public record CategorizedGenericAssayDataCountFilter(
 
     Set<String> sampleNumericalTypes =
         genericAssayProfiles.stream()
-            .filter(p -> !p.patientLevel() && p.datatype() == ProfileDatatype.LIMIT_VALUE)
+            .filter(
+                p ->
+                    !Boolean.TRUE.equals(p.patientLevel())
+                        && p.datatype() == ProfileDatatype.LIMIT_VALUE)
             .map(CategorizedGenericAssayDataCountFilter::extractProfileTypeSuffix)
             .collect(Collectors.toSet());
 
     Set<String> sampleCategoricalTypes =
         genericAssayProfiles.stream()
-            .filter(p -> !p.patientLevel() && isCategoricalDatatype(p.datatype()))
+            .filter(
+                p -> !Boolean.TRUE.equals(p.patientLevel()) && isCategoricalDatatype(p.datatype()))
             .map(CategorizedGenericAssayDataCountFilter::extractProfileTypeSuffix)
             .collect(Collectors.toSet());
 
     Set<String> patientCategoricalTypes =
         genericAssayProfiles.stream()
-            .filter(p -> p.patientLevel() && isCategoricalDatatype(p.datatype()))
+            .filter(
+                p -> Boolean.TRUE.equals(p.patientLevel()) && isCategoricalDatatype(p.datatype()))
             .map(CategorizedGenericAssayDataCountFilter::extractProfileTypeSuffix)
             .collect(Collectors.toSet());
 

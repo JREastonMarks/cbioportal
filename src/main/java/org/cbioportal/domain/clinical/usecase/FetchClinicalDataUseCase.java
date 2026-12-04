@@ -22,6 +22,9 @@ public class FetchClinicalDataUseCase {
       ClinicalDataMultiStudyFilter filter,
       ClinicalDataType clinicalDataType,
       ProjectionType projectionType) {
+    if (!hasIdentifiers(filter)) {
+      return List.of();
+    }
     List<String> uniqueIds = filter.compositeUniqueIds();
     List<String> attributeIds = filter.attributeIds();
     List<String> studyIds = filter.distinctStudyIds();
@@ -44,6 +47,9 @@ public class FetchClinicalDataUseCase {
       ClinicalDataMultiStudyFilter filter,
       ClinicalDataType clinicalDataType,
       ProjectionType projectionType) {
+    if (!hasIdentifiers(filter)) {
+      return Stream.empty();
+    }
     List<String> uniqueIds = filter.compositeUniqueIds();
     List<String> attributeIds = filter.attributeIds();
     List<String> studyIds = filter.distinctStudyIds();
@@ -61,5 +67,10 @@ public class FetchClinicalDataUseCase {
               .stream();
       case META -> Stream.empty();
     };
+  }
+
+  /** Data is only returned for listed samples or patients: no identifiers means no data. */
+  static boolean hasIdentifiers(ClinicalDataMultiStudyFilter filter) {
+    return filter != null && filter.identifiers() != null && !filter.identifiers().isEmpty();
   }
 }

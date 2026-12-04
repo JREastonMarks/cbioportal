@@ -12,10 +12,6 @@ import java.util.concurrent.TimeUnit;
 import org.cbioportal.application.rest.mapper.CopyNumberSegMapper;
 import org.cbioportal.domain.cohort.SampleIdentifier;
 import org.cbioportal.domain.genomic.cna.repository.CnaRepository;
-import org.cbioportal.domain.studyview.StudyViewFilter;
-import org.cbioportal.domain.studyview.StudyViewFilterContext;
-import org.cbioportal.domain.studyview.StudyViewFilterFactory;
-import org.cbioportal.domain.studyview.StudyViewFilterSqlBuilder;
 import org.cbioportal.domain.studyview.StudyViewService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -125,41 +121,51 @@ public class ColumnStorePortalMetadataController {
 
   @GetMapping(value = "/cancer-types", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<TypeOfCancerDTO>> getAllCancerTypes(
-      @RequestParam(defaultValue = "SUMMARY") String projection) {
-    List<TypeOfCancerDTO> cached = cancerTypesCache.getIfPresent("all");
-    if (cached != null) {
-      return ResponseEntity.ok(cached);
-    }
-    String sql =
-        """
-        SELECT
-            type_of_cancer_id,
-            name,
-            dedicated_color,
-            short_name,
-            parent
-        FROM type_of_cancer
-        ORDER BY type_of_cancer_id ASC
-        """;
-    try {
-      List<TypeOfCancerDTO> result =
+      @RequestParam(defaultValue = "SUMMARY") String projection,
+      @RequestParam(defaultValue = "10000000") int pageSize,
+      @RequestParam(defaultValue = "0") int pageNumber,
+      @RequestParam(required = false) String sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
+    List<TypeOfCancerDTO> all = cancerTypesCache.getIfPresent("all");
+    if (all == null) {
+      String sql =
+          """
+          SELECT
+              type_of_cancer_id,
+              name,
+              dedicated_color,
+              short_name,
+              parent
+          FROM type_of_cancer
+          ORDER BY type_of_cancer_id ASC
+          """;
+      all =
           List.copyOf(
               jdbcClient
                   .sql(sql)
                   .query(
                       (rs, rowNum) ->
                           new TypeOfCancerDTO(
-                              rs.getString("type_of_cancer_id"),
-                              rs.getString("name"),
-                              rs.getString("dedicated_color"),
-                              rs.getString("short_name"),
-                              rs.getString("parent")))
+                              rs.getString(1),
+                              rs.getString(2),
+                              rs.getString(3),
+                              rs.getString(4),
+                              rs.getString(5)))
                   .list());
-      cancerTypesCache.put("all", result);
-      return ResponseEntity.ok(result);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+      cancerTypesCache.put("all", all);
     }
+    List<TypeOfCancerDTO> ordered =
+        (sortBy != null && !sortBy.isBlank() && "DESC".equalsIgnoreCase(direction))
+            ? all.reversed()
+            : all;
+    int safeSize = Math.max(1, pageSize);
+    int from = Math.min(Math.max(0, pageNumber) * safeSize, ordered.size());
+    int to = Math.min(from + safeSize, ordered.size());
+    return ResponseEntity.ok(ordered.subList(from, to));
+  }
+
+  public ResponseEntity<List<TypeOfCancerDTO>> getAllCancerTypes(String projection) {
+    return getAllCancerTypes(projection, 10000000, 0, null, "ASC");
   }
 
   @GetMapping(value = "/cancer-types/{cancerTypeId}", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -198,14 +204,23 @@ public class ColumnStorePortalMetadataController {
 
   @GetMapping(value = "/info", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity getInfo() {
-    String dbVersion = "2.13.0";
+    String dbVersion = "3.3.0";
+    String genesetVersion = "";
+    String geneTableVersion = "";
     try {
-      dbVersion =
+      String[] row =
           jdbcClient
-              .sql("SELECT db_version FROM info LIMIT 1")
-              .query(String.class)
+              .sql(
+                  "SELECT db_schema_version, geneset_version, gene_table_version FROM info LIMIT 1")
+              .query(
+                  (rs, rowNum) -> new String[] {rs.getString(1), rs.getString(2), rs.getString(3)})
               .optional()
-              .orElse("2.13.0");
+              .orElse(null);
+      if (row != null) {
+        if (row[0] != null) dbVersion = row[0];
+        if (row[1] != null) genesetVersion = row[1];
+        if (row[2] != null) geneTableVersion = row[2];
+      }
     } catch (Exception ignored) {
     }
 
@@ -214,17 +229,14 @@ public class ColumnStorePortalMetadataController {
     info.put("dbVersion", dbVersion);
     info.put("gitBranch", gitBranch);
     info.put("gitCommitId", gitCommitId);
-    info.put("gitCommitIdAbbrev", gitCommitIdAbbrev);
     info.put("gitCommitIdDescribe", gitCommitIdDescribe);
     info.put("gitCommitIdDescribeShort", gitCommitIdDescribeShort);
     info.put("gitCommitMessageFull", gitCommitMessageFull);
     info.put("gitCommitMessageShort", gitCommitMessageShort);
     info.put("gitCommitMessageUserEmail", gitCommitUserEmail);
     info.put("gitCommitMessageUserName", gitCommitUserName);
-    info.put("geneTableVersion", "v1.0");
-    info.put("genesetVersion", "v1.0");
-    info.put("goRewriteVersion", "");
-    info.put("goRewriteJavaParityCommit", "");
+    info.put("geneTableVersion", geneTableVersion);
+    info.put("genesetVersion", genesetVersion);
     info.put("gitDirty", gitDirty);
     return ResponseEntity.ok(info);
   }
@@ -251,28 +263,24 @@ public class ColumnStorePortalMetadataController {
         INNER JOIN cancer_study cs ON rd.cancer_study_id = cs.cancer_study_id
         LIMIT 1000
         """;
-    try {
-      List<Map<String, Object>> list =
-          jdbcClient
-              .sql(sql)
-              .query(
-                  (rs, rowNum) -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("resourceId", rs.getString("resource_id"));
-                    m.put("studyId", rs.getString("study_id"));
-                    m.put("displayName", rs.getString("display_name"));
-                    m.put("description", rs.getString("description"));
-                    m.put("resourceType", rs.getString("resource_type"));
-                    m.put("openByDefault", rs.getBoolean("open_by_default"));
-                    m.put("priority", rs.getInt("priority"));
-                    m.put("customMetadata", rs.getString("custom_metadata"));
-                    return m;
-                  })
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    List<Map<String, Object>> list =
+        jdbcClient
+            .sql(sql)
+            .query(
+                (rs, rowNum) -> {
+                  Map<String, Object> m = new LinkedHashMap<>();
+                  m.put("resourceId", rs.getString(1));
+                  m.put("studyId", rs.getString(2));
+                  m.put("displayName", rs.getString(3));
+                  m.put("description", rs.getString(4));
+                  m.put("resourceType", rs.getString(5));
+                  m.put("openByDefault", rs.getBoolean(6));
+                  m.put("priority", rs.getInt(7));
+                  m.put("customMetadata", rs.getString(8));
+                  return m;
+                })
+            .list();
+    return ResponseEntity.ok(list);
   }
 
   @PostMapping(
@@ -299,57 +307,6 @@ public class ColumnStorePortalMetadataController {
         INNER JOIN cancer_study cs ON rd.cancer_study_id = cs.cancer_study_id
         WHERE cs.cancer_study_identifier IN (:studyIds)
         """;
-    try {
-      List<Map<String, Object>> list =
-          jdbcClient
-              .sql(sql)
-              .param("studyIds", studyIds)
-              .query(
-                  (rs, rowNum) -> {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("resourceId", rs.getString("resource_id"));
-                    m.put("studyId", rs.getString("study_id"));
-                    m.put("displayName", rs.getString("display_name"));
-                    m.put("description", rs.getString("description"));
-                    m.put("resourceType", rs.getString("resource_type"));
-                    m.put("openByDefault", rs.getBoolean("open_by_default"));
-                    m.put("priority", rs.getInt("priority"));
-                    m.put("customMetadata", rs.getString("custom_metadata"));
-                    return m;
-                  })
-              .list();
-      return ResponseEntity.ok(list);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
-  }
-
-  @PostMapping(
-      value = "/custom-driver-annotation-report/fetch",
-      consumes = MediaType.APPLICATION_JSON_VALUE,
-      produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List<Map<String, Object>>> fetchCustomDriverAnnotationReport(
-      @RequestBody(required = false) List<String> studyIds) {
-    if (studyIds == null || studyIds.isEmpty()) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
-    String sql =
-        """
-        SELECT
-            cs.cancer_study_identifier AS study_id,
-            gp.stable_id AS molecular_profile_id,
-            ada.driver_filter,
-            ada.driver_filter_annotation,
-            ada.driver_tiers_filter,
-            ada.driver_tiers_filter_annotation,
-            COUNT(*) AS count
-        FROM alteration_driver_annotation ada
-        INNER JOIN genetic_profile gp ON ada.genetic_profile_id = gp.genetic_profile_id
-        INNER JOIN cancer_study cs ON gp.cancer_study_id = cs.cancer_study_id
-        WHERE cs.cancer_study_identifier IN (:studyIds)
-        GROUP BY cs.cancer_study_identifier, gp.stable_id, ada.driver_filter, ada.driver_filter_annotation,
-                 ada.driver_tiers_filter, ada.driver_tiers_filter_annotation
-        """;
     List<Map<String, Object>> list =
         jdbcClient
             .sql(sql)
@@ -357,19 +314,59 @@ public class ColumnStorePortalMetadataController {
             .query(
                 (rs, rowNum) -> {
                   Map<String, Object> m = new LinkedHashMap<>();
-                  m.put("studyId", rs.getString("study_id"));
-                  m.put("molecularProfileId", rs.getString("molecular_profile_id"));
-                  m.put("driverFilter", rs.getString("driver_filter"));
-                  m.put("driverFilterAnnotation", rs.getString("driver_filter_annotation"));
-                  m.put("driverTiersFilter", rs.getString("driver_tiers_filter"));
-                  m.put(
-                      "driverTiersFilterAnnotation",
-                      rs.getString("driver_tiers_filter_annotation"));
-                  m.put("count", rs.getLong("count"));
+                  m.put("resourceId", rs.getString(1));
+                  m.put("studyId", rs.getString(2));
+                  m.put("displayName", rs.getString(3));
+                  m.put("description", rs.getString(4));
+                  m.put("resourceType", rs.getString(5));
+                  m.put("openByDefault", rs.getBoolean(6));
+                  m.put("priority", rs.getInt(7));
+                  m.put("customMetadata", rs.getString(8));
                   return m;
                 })
             .list();
     return ResponseEntity.ok(list);
+  }
+
+  public record CustomDriverAnnotationReportDTO(boolean hasBinary, java.util.Set<String> tiers) {}
+
+  @PostMapping(
+      value = "/custom-driver-annotation-report/fetch",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<CustomDriverAnnotationReportDTO> fetchCustomDriverAnnotationReport(
+      @RequestBody(required = false) List<String> molecularProfileIds) {
+    if (molecularProfileIds == null || molecularProfileIds.isEmpty()) {
+      return ResponseEntity.ok(new CustomDriverAnnotationReportDTO(false, Collections.emptySet()));
+    }
+    String sql =
+        """
+        SELECT
+            ada.driver_filter,
+            ada.driver_tiers_filter
+        FROM alteration_driver_annotation ada
+        INNER JOIN genetic_profile gp ON ada.genetic_profile_id = gp.genetic_profile_id
+        WHERE gp.stable_id IN (:profileIds)
+        """;
+    boolean[] hasBinary = {false};
+    java.util.Set<String> tiers = new java.util.LinkedHashSet<>();
+    jdbcClient
+        .sql(sql)
+        .param("profileIds", molecularProfileIds)
+        .query(
+            (rs, rowNum) -> {
+              String df = rs.getString(1);
+              String dtf = rs.getString(2);
+              if (df != null && !df.isBlank()) {
+                hasBinary[0] = true;
+              }
+              if (dtf != null && !dtf.isBlank()) {
+                tiers.add(dtf);
+              }
+              return null;
+            })
+        .list();
+    return ResponseEntity.ok(new CustomDriverAnnotationReportDTO(hasBinary[0], tiers));
   }
 
   public record ClinicalAttributeCountFilter(List<String> studyIds) {}
@@ -410,412 +407,6 @@ public class ColumnStorePortalMetadataController {
   }
 
   @PreAuthorize("hasPermission(#request, 'ClinicalDataBinCountFilter', 'READ')")
-  @PostMapping(
-      value = "/clinical-data-bin-counts/fetch",
-      consumes = MediaType.APPLICATION_JSON_VALUE,
-      produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List<Map<String, Object>>> fetchClinicalDataBinCounts(
-      @RequestBody(required = false)
-          org.cbioportal.domain.studyview.ClinicalDataBinCountFilter request,
-      @RequestParam(required = false) String dataBinMethod) {
-    if (request == null
-        || request.studyViewFilter() == null
-        || request.attributes() == null
-        || request.attributes().isEmpty()) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
-
-    StudyViewFilter effectiveFilter = request.studyViewFilter();
-    if (request.attributes().size() == 1) {
-      String singleAttrId = request.attributes().getFirst().attributeId();
-      if (singleAttrId != null) {
-        StudyViewFilter withoutSelf = effectiveFilter.withoutClinicalDataFilter(singleAttrId);
-        if (withoutSelf != null) {
-          effectiveFilter = withoutSelf;
-        }
-      }
-    }
-
-    StudyViewFilterContext filterContext =
-        studyViewService != null
-            ? studyViewService.buildStudyViewFilterContext(effectiveFilter)
-            : StudyViewFilterFactory.make(effectiveFilter, List.of());
-
-    List<String> studyIds = filterContext.effectiveStudyIds();
-    if (studyIds.isEmpty()) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
-
-    boolean applyCohortFilter = !effectiveFilter.isUnfilteredStudyQuery();
-
-    // Batch stats across all non-CUSTOM attributes in a single ClickHouse query instead of N
-    // queries.
-    List<String> statsAttrIds = new java.util.ArrayList<>();
-    for (var attrFilter : request.attributes()) {
-      String attrId = attrFilter.attributeId();
-      if (attrId == null || attrId.isBlank()) {
-        continue;
-      }
-      org.cbioportal.domain.studyview.DataBinMethod method =
-          resolveDataBinMethod(attrFilter, dataBinMethod);
-      boolean isCustom =
-          method == org.cbioportal.domain.studyview.DataBinMethod.CUSTOM
-              && attrFilter.customBins() != null
-              && !attrFilter.customBins().isEmpty();
-      if (!isCustom && !statsAttrIds.contains(attrId)) {
-        statsAttrIds.add(attrId);
-      }
-    }
-
-    Map<String, double[]> statsByAttr = new LinkedHashMap<>();
-    if (!statsAttrIds.isEmpty()) {
-      Map<String, Object> statsParams = new LinkedHashMap<>();
-      statsParams.put("studyIds", studyIds);
-      statsParams.put("attrIds", statsAttrIds);
-      String cohortClause = buildBinCohortClause(filterContext, applyCohortFilter, statsParams);
-
-      String statsSql =
-          "SELECT"
-              + " attribute_name,"
-              + " min(v) AS min_val,"
-              + " max(v) AS max_val,"
-              + " quantileExact(0.25)(v) AS q1,"
-              + " quantileExact(0.50)(v) AS q2,"
-              + " quantileExact(0.75)(v) AS q3,"
-              + " count() AS cnt"
-              + " FROM ("
-              + " SELECT attribute_name, attribute_value_num AS v"
-              + " FROM clinical_data_derived"
-              + " WHERE cancer_study_identifier IN (:studyIds)"
-              + " AND attribute_name IN (:attrIds)"
-              + " AND attribute_value_num IS NOT NULL"
-              + cohortClause
-              + " )"
-              + " GROUP BY attribute_name";
-      jdbcClient
-          .sql(statsSql)
-          .params(statsParams)
-          .query(
-              (rs, rowNum) -> {
-                statsByAttr.put(
-                    rs.getString("attribute_name"),
-                    new double[] {
-                      rs.getDouble("min_val"),
-                      rs.getDouble("max_val"),
-                      rs.getDouble("q1"),
-                      rs.getDouble("q2"),
-                      rs.getDouble("q3"),
-                      rs.getLong("cnt")
-                    });
-                return null;
-              })
-          .list();
-    }
-
-    List<Map<String, Object>> results = new java.util.ArrayList<>();
-    for (var attrFilter : request.attributes()) {
-      String attrId = attrFilter.attributeId();
-      if (attrId == null || attrId.isBlank()) {
-        continue;
-      }
-      org.cbioportal.domain.studyview.DataBinMethod method =
-          resolveDataBinMethod(attrFilter, dataBinMethod);
-
-      if (method == org.cbioportal.domain.studyview.DataBinMethod.CUSTOM
-          && attrFilter.customBins() != null
-          && !attrFilter.customBins().isEmpty()) {
-        List<Double> cutpoints =
-            attrFilter.customBins().stream()
-                .filter(java.util.Objects::nonNull)
-                .map(java.math.BigDecimal::doubleValue)
-                .distinct()
-                .sorted()
-                .toList();
-        if (!cutpoints.isEmpty()) {
-          results.addAll(
-              buildCutpointBins(
-                  studyIds, filterContext, applyCohortFilter, attrId, cutpoints, true, true));
-        }
-        continue;
-      }
-
-      double[] stats = statsByAttr.get(attrId);
-      if (stats == null || stats[5] == 0) {
-        continue;
-      }
-      double minVal = stats[0];
-      double maxVal = stats[1];
-      double q1 = stats[2];
-      double q2 = stats[3];
-      double q3 = stats[4];
-
-      if (method == org.cbioportal.domain.studyview.DataBinMethod.MEDIAN) {
-        results.addAll(
-            buildCutpointBins(
-                studyIds, filterContext, applyCohortFilter, attrId, List.of(q2), true, true));
-        continue;
-      }
-
-      if (method == org.cbioportal.domain.studyview.DataBinMethod.QUARTILE) {
-        List<Double> cutpoints =
-            java.util.stream.Stream.of(q1, q2, q3).distinct().sorted().toList();
-        results.addAll(
-            buildCutpointBins(
-                studyIds, filterContext, applyCohortFilter, attrId, cutpoints, true, true));
-        continue;
-      }
-
-      if (method == org.cbioportal.domain.studyview.DataBinMethod.GENERATE
-          && attrFilter.binsGeneratorConfig() != null
-          && attrFilter.binsGeneratorConfig().binSize() != null
-          && attrFilter.binsGeneratorConfig().binSize().doubleValue() > 0) {
-        var cfg = attrFilter.binsGeneratorConfig();
-        double step = cfg.binSize().doubleValue();
-        double firstEdge =
-            cfg.minBinCutoff() != null
-                ? cfg.minBinCutoff().doubleValue()
-                : Math.floor(minVal / step) * step;
-        double lastEdge =
-            cfg.maxBinCutoff() != null
-                ? cfg.maxBinCutoff().doubleValue()
-                : Math.ceil(maxVal / step) * step;
-        if (lastEdge < firstEdge) {
-          lastEdge = firstEdge;
-        }
-        List<Double> cutpoints = new java.util.ArrayList<>();
-        int maxSteps = 200;
-        for (int i = 0; i <= maxSteps; i++) {
-          double edge = roundBinEdge(firstEdge + i * step);
-          cutpoints.add(edge);
-          if (edge >= lastEdge) {
-            break;
-          }
-        }
-        boolean hasLowerTail = cfg.minBinCutoff() != null || minVal <= firstEdge;
-        boolean hasUpperTail =
-            cfg.maxBinCutoff() != null || maxVal > cutpoints.get(cutpoints.size() - 1);
-        results.addAll(
-            buildCutpointBins(
-                studyIds,
-                filterContext,
-                applyCohortFilter,
-                attrId,
-                cutpoints,
-                hasLowerTail,
-                hasUpperTail));
-        continue;
-      }
-
-      double iqr = q3 - q1;
-      double lowerFence = iqr > 0 ? Math.max(minVal, q1 - 1.5 * iqr) : minVal;
-      double upperFence = iqr > 0 ? Math.min(maxVal, q3 + 1.5 * iqr) : maxVal;
-      double range = upperFence - lowerFence;
-      double step = niceBinStep(range <= 0 ? (maxVal - minVal) : range, 14);
-      double firstEdge = Math.floor(lowerFence / step) * step;
-      if (firstEdge <= lowerFence) {
-        firstEdge += step;
-      }
-      double lastEdge = Math.ceil(upperFence / step) * step;
-      int numMidBins = Math.max(1, (int) Math.round((lastEdge - firstEdge) / step));
-      boolean hasUpperTail = maxVal > lastEdge;
-
-      Map<String, Object> binParams = new LinkedHashMap<>();
-      binParams.put("studyIds", studyIds);
-      binParams.put("attrId", attrId);
-      binParams.put("firstEdge", firstEdge);
-      binParams.put("lastEdge", lastEdge);
-      binParams.put("step", step);
-      binParams.put("numMidBins", numMidBins);
-      binParams.put("hasUpperTail", hasUpperTail);
-      String binCohortClause = buildBinCohortClause(filterContext, applyCohortFilter, binParams);
-
-      String binSql =
-          "SELECT"
-              + " multiIf("
-              + " v <= :firstEdge, -1,"
-              + " :hasUpperTail AND v > :lastEdge, :numMidBins,"
-              + " least(:numMidBins - 1, toInt64(floor((v - :firstEdge) / :step)))"
-              + " ) AS bin_idx,"
-              + " count() AS cnt"
-              + " FROM ("
-              + " SELECT attribute_value_num AS v"
-              + " FROM clinical_data_derived"
-              + " WHERE cancer_study_identifier IN (:studyIds)"
-              + " AND attribute_name = :attrId"
-              + " AND attribute_value_num IS NOT NULL"
-              + binCohortClause
-              + " )"
-              + " GROUP BY bin_idx"
-              + " ORDER BY bin_idx ASC";
-      Map<Long, Long> countsByIdx = new LinkedHashMap<>();
-      jdbcClient
-          .sql(binSql)
-          .params(binParams)
-          .query(
-              (rs, rowNum) -> {
-                countsByIdx.put(rs.getLong("bin_idx"), rs.getLong("cnt"));
-                return null;
-              })
-          .list();
-
-      // Lower tail bin (<= firstEdge)
-      long lowerCnt = countsByIdx.getOrDefault(-1L, 0L);
-      if (lowerCnt > 0) {
-        Map<String, Object> lowBin = new LinkedHashMap<>();
-        lowBin.put("specialValue", "<=");
-        lowBin.put("end", roundBinEdge(firstEdge));
-        lowBin.put("count", lowerCnt);
-        lowBin.put("attributeId", attrId);
-        results.add(lowBin);
-      }
-      // Intermediate bins (including 0-count bins for uniform axis spacing)
-      for (int i = 0; i < numMidBins; i++) {
-        double start = roundBinEdge(firstEdge + i * step);
-        double end = roundBinEdge(firstEdge + (i + 1) * step);
-        Map<String, Object> bin = new LinkedHashMap<>();
-        bin.put("start", start);
-        bin.put("end", end);
-        bin.put("count", countsByIdx.getOrDefault((long) i, 0L));
-        bin.put("attributeId", attrId);
-        results.add(bin);
-      }
-      // Upper tail bin (> lastEdge)
-      if (hasUpperTail) {
-        Map<String, Object> highBin = new LinkedHashMap<>();
-        highBin.put("specialValue", ">");
-        highBin.put("start", roundBinEdge(lastEdge));
-        highBin.put("count", countsByIdx.getOrDefault((long) numMidBins, 0L));
-        highBin.put("attributeId", attrId);
-        results.add(highBin);
-      }
-    }
-    return ResponseEntity.ok(results);
-  }
-
-  static org.cbioportal.domain.studyview.DataBinMethod resolveDataBinMethod(
-      org.cbioportal.domain.studyview.ClinicalDataBinFilter attrFilter, String dataBinMethodParam) {
-    if (attrFilter.binMethod() != null) {
-      return attrFilter.binMethod();
-    }
-    if (dataBinMethodParam != null && !dataBinMethodParam.isBlank()) {
-      try {
-        return org.cbioportal.domain.studyview.DataBinMethod.valueOf(
-            dataBinMethodParam.trim().toUpperCase(java.util.Locale.ROOT));
-      } catch (IllegalArgumentException ignored) {
-        // Fall through to customBins / default
-      }
-    }
-    if (attrFilter.customBins() != null && !attrFilter.customBins().isEmpty()) {
-      return org.cbioportal.domain.studyview.DataBinMethod.CUSTOM;
-    }
-    return null;
-  }
-
-  private static String buildBinCohortClause(
-      StudyViewFilterContext filterContext, boolean applyCohortFilter, Map<String, Object> params) {
-    if (!applyCohortFilter) {
-      return "";
-    }
-    String samplePred =
-        StudyViewFilterSqlBuilder.applyUsingSampleId("sample_unique_id", filterContext, params);
-    String patientPred =
-        StudyViewFilterSqlBuilder.applyUsingPatientId("patient_unique_id", filterContext, params);
-    return " AND ((type = 'sample' AND "
-        + samplePred
-        + ") OR (type = 'patient' AND "
-        + patientPred
-        + "))";
-  }
-
-  private List<Map<String, Object>> buildCutpointBins(
-      List<String> studyIds,
-      StudyViewFilterContext filterContext,
-      boolean applyCohortFilter,
-      String attrId,
-      List<Double> cutpoints,
-      boolean includeLowerTail,
-      boolean includeUpperTail) {
-    int k = cutpoints.size();
-    StringBuilder caseExpr = new StringBuilder("CASE");
-    Map<String, Object> params = new LinkedHashMap<>();
-    params.put("studyIds", studyIds);
-    params.put("attrId", attrId);
-    for (int i = 0; i < k; i++) {
-      String pName = "c" + i;
-      caseExpr.append(" WHEN v <= :").append(pName).append(" THEN ").append(i - 1);
-      params.put(pName, cutpoints.get(i));
-    }
-    caseExpr.append(" ELSE ").append(k - 1).append(" END");
-    String cohortClause = buildBinCohortClause(filterContext, applyCohortFilter, params);
-
-    String sql =
-        "SELECT "
-            + caseExpr
-            + " AS bin_idx, COUNT(*) AS cnt FROM ("
-            + " SELECT attribute_value_num AS v"
-            + " FROM clinical_data_derived"
-            + " WHERE cancer_study_identifier IN (:studyIds)"
-            + " AND attribute_name = :attrId"
-            + " AND attribute_value_num IS NOT NULL"
-            + cohortClause
-            + ") t GROUP BY bin_idx ORDER BY bin_idx ASC";
-
-    Map<Long, Long> countsByIdx = new LinkedHashMap<>();
-    jdbcClient
-        .sql(sql)
-        .params(params)
-        .query(
-            (rs, rowNum) -> {
-              countsByIdx.put(rs.getLong("bin_idx"), rs.getLong("cnt"));
-              return null;
-            })
-        .list();
-
-    List<Map<String, Object>> bins = new java.util.ArrayList<>();
-    long lowerCnt = countsByIdx.getOrDefault(-1L, 0L);
-    if (includeLowerTail || lowerCnt > 0) {
-      Map<String, Object> lowBin = new LinkedHashMap<>();
-      lowBin.put("specialValue", "<=");
-      lowBin.put("end", roundBinEdge(cutpoints.get(0)));
-      lowBin.put("count", lowerCnt);
-      lowBin.put("attributeId", attrId);
-      bins.add(lowBin);
-    }
-    for (int i = 0; i < k - 1; i++) {
-      Map<String, Object> midBin = new LinkedHashMap<>();
-      midBin.put("start", roundBinEdge(cutpoints.get(i)));
-      midBin.put("end", roundBinEdge(cutpoints.get(i + 1)));
-      midBin.put("count", countsByIdx.getOrDefault((long) i, 0L));
-      midBin.put("attributeId", attrId);
-      bins.add(midBin);
-    }
-    long upperCnt = countsByIdx.getOrDefault((long) (k - 1), 0L);
-    if (includeUpperTail || upperCnt > 0) {
-      Map<String, Object> highBin = new LinkedHashMap<>();
-      highBin.put("specialValue", ">");
-      highBin.put("start", roundBinEdge(cutpoints.get(k - 1)));
-      highBin.put("count", upperCnt);
-      highBin.put("attributeId", attrId);
-      bins.add(highBin);
-    }
-    return bins;
-  }
-
-  private static double niceBinStep(double range, int targetBins) {
-    if (range <= 0) {
-      return 1.0;
-    }
-    double raw = range / targetBins;
-    double mag = Math.pow(10, Math.floor(Math.log10(raw)));
-    double norm = raw / mag;
-    double nice = norm <= 1.5 ? 1.0 : (norm <= 3.0 ? 2.0 : (norm <= 7.0 ? 5.0 : 10.0));
-    return nice * mag;
-  }
-
-  private static double roundBinEdge(double val) {
-    return Math.round(val * 1_000_000.0) / 1_000_000.0;
-  }
-
   @GetMapping(
       value = "/studies/{studyId}/samples/{sampleId}/copy-number-segments",
       produces = MediaType.APPLICATION_JSON_VALUE)
@@ -832,7 +423,7 @@ public class ColumnStorePortalMetadataController {
         STREAM_OBJECT_MAPPER,
         () ->
             cnaRepository.streamCopyNumberSegments(
-                List.of(new SampleIdentifier(sampleId, studyId)),
+                List.of(new SampleIdentifier(studyId, sampleId)),
                 chromosome,
                 pageSize,
                 pageNumber,
@@ -846,32 +437,115 @@ public class ColumnStorePortalMetadataController {
       value = "/copy-number-segments/fetch",
       consumes = MediaType.APPLICATION_JSON_VALUE,
       produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List> fetchCopyNumberSegments(
-      @RequestBody(required = false) Object request) {
-    String sql =
-        "SELECT study_id, patient_id, sample_id, chromosome, start, end, segment_mean, number_of_probes FROM copy_number_segment LIMIT 1000";
-    try {
-      List data =
-          jdbcClient
-              .sql(sql)
-              .query(
-                  (rs, rowNum) -> {
-                    Map<String, Object> map = new LinkedHashMap<>();
-                    map.put("studyId", rs.getString("study_id"));
-                    map.put("patientId", rs.getString("patient_id"));
-                    map.put("sampleId", rs.getString("sample_id"));
-                    map.put("chromosome", rs.getString("chromosome"));
-                    map.put("start", rs.getLong("start"));
-                    map.put("end", rs.getLong("end"));
-                    map.put("segmentMean", rs.getDouble("segment_mean"));
-                    map.put("numberOfProbes", rs.getInt("number_of_probes"));
-                    return map;
-                  })
-              .list();
-      return ResponseEntity.ok(data);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+  public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody>
+      fetchCopyNumberSegments(
+          @RequestBody(required = false) List<SampleIdentifier> sampleIdentifiers,
+          @RequestParam(required = false) String chromosome,
+          @RequestParam(defaultValue = "SUMMARY")
+              org.cbioportal.domain.common.ProjectionType projection,
+          @RequestParam(defaultValue = "10000000") int pageSize,
+          @RequestParam(defaultValue = "0") int pageNumber,
+          @RequestParam(required = false) String sortBy,
+          @RequestParam(defaultValue = "ASC") String direction) {
+    if (sampleIdentifiers == null || sampleIdentifiers.isEmpty()) {
+      if (projection == org.cbioportal.domain.common.ProjectionType.META) {
+        org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+        headers.add(
+            org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.TOTAL_COUNT_HEADER,
+            "0");
+        return new ResponseEntity<>(headers, org.springframework.http.HttpStatus.OK);
+      }
+      return org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.streamCollection(
+          STREAM_OBJECT_MAPPER,
+          org.cbioportal.application.rest.response.CopyNumberSegDTO.class,
+          Collections.emptyList(),
+          null);
     }
+
+    if (projection == org.cbioportal.domain.common.ProjectionType.META) {
+      org.cbioportal.domain.common.CountMeta meta =
+          cnaRepository.getMetaCopyNumberSegments(sampleIdentifiers, chromosome);
+      org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+      headers.add(
+          org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.TOTAL_COUNT_HEADER,
+          String.valueOf(meta.totalCount()));
+      return new ResponseEntity<>(headers, org.springframework.http.HttpStatus.OK);
+    }
+
+    return org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.streamArray(
+        STREAM_OBJECT_MAPPER,
+        org.cbioportal.application.rest.response.CopyNumberSegDTO.class,
+        () ->
+            cnaRepository.streamCopyNumberSegments(
+                sampleIdentifiers, chromosome, pageSize, pageNumber, sortBy, direction),
+        CopyNumberSegMapper.INSTANCE::toDto,
+        null);
+  }
+
+  public record GisticToGeneDTO(Long gisticRoiId, Integer entrezGeneId, String hugoGeneSymbol) {}
+
+  public record GisticDTO(
+      Long gisticRoiId,
+      String cancerStudyId,
+      Integer chromosome,
+      String cytoband,
+      Long widePeakStart,
+      Long widePeakEnd,
+      @com.fasterxml.jackson.annotation.JsonProperty("qValue") Double qValue,
+      Boolean amp,
+      List<GisticToGeneDTO> genes) {}
+
+  @PreAuthorize(
+      "hasPermission(#studyId, 'CancerStudyId', T(org.cbioportal.legacy.utils.security.AccessLevel).READ)")
+  @GetMapping(
+      value = "/studies/{studyId}/significant-copy-number-regions",
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<List<GisticDTO>> getSignificantCopyNumberRegions(
+      @PathVariable String studyId,
+      @RequestParam(defaultValue = "SUMMARY")
+          org.cbioportal.domain.common.ProjectionType projection,
+      @RequestParam(defaultValue = "10000000") int pageSize,
+      @RequestParam(defaultValue = "0") int pageNumber,
+      @RequestParam(required = false) String sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
+    if (projection == org.cbioportal.domain.common.ProjectionType.META) {
+      org.cbioportal.domain.common.CountMeta meta =
+          cnaRepository.getMetaSignificantCopyNumberRegions(studyId);
+      org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+      headers.add(
+          org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil.TOTAL_COUNT_HEADER,
+          String.valueOf(meta.totalCount()));
+      return new ResponseEntity<>(headers, org.springframework.http.HttpStatus.OK);
+    }
+
+    List<org.cbioportal.domain.genomic.cna.GisticPeak> peaks =
+        cnaRepository.getSignificantCopyNumberRegions(
+            studyId, projection, pageSize, pageNumber, sortBy, direction);
+    List<GisticDTO> dtos =
+        peaks.stream()
+            .map(
+                p ->
+                    new GisticDTO(
+                        (long) p.gisticRoiId(),
+                        p.studyId(),
+                        p.chromosome(),
+                        p.cytoband(),
+                        p.widePeakStart(),
+                        p.widePeakEnd(),
+                        p.qValue(),
+                        p.amp(),
+                        p.genes() == null
+                            ? null
+                            : p.genes().stream()
+                                .map(
+                                    g ->
+                                        new GisticToGeneDTO(
+                                            (long) p.gisticRoiId(),
+                                            g.entrezGeneId(),
+                                            g.hugoGeneSymbol()))
+                                .toList()))
+            .toList();
+    return ResponseEntity.ok(dtos);
   }
 
   @PostMapping(
@@ -883,33 +557,29 @@ public class ColumnStorePortalMetadataController {
     if (studyIds == null || studyIds.isEmpty()) {
       return ResponseEntity.ok(Collections.emptyList());
     }
-    try {
-      String sql =
-          """
-          SELECT
-              cs.cancer_study_id,
-              cs.cancer_study_identifier,
-              cst.tags
-          FROM cancer_study_tags cst
-          INNER JOIN cancer_study cs ON cst.cancer_study_id = cs.cancer_study_id
-          WHERE cs.cancer_study_identifier IN (:studyIds)
-          """;
-      List<CancerStudyTagsDTO> tags =
-          jdbcClient
-              .sql(sql)
-              .param("studyIds", studyIds)
-              .query(
-                  (rs, rowNum) -> {
-                    String rawJson = rs.getString("tags");
-                    return new CancerStudyTagsDTO(
-                        rs.getInt("cancer_study_id"),
-                        rs.getString("cancer_study_identifier"),
-                        (rawJson == null || rawJson.isBlank()) ? "{}" : rawJson);
-                  })
-              .list();
-      return ResponseEntity.ok(tags);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    String sql =
+        """
+        SELECT
+            cs.cancer_study_id,
+            cs.cancer_study_identifier,
+            cst.tags
+        FROM cancer_study_tags cst
+        INNER JOIN cancer_study cs ON cst.cancer_study_id = cs.cancer_study_id
+        WHERE cs.cancer_study_identifier IN (:studyIds)
+        """;
+    List<CancerStudyTagsDTO> tags =
+        jdbcClient
+            .sql(sql)
+            .param("studyIds", studyIds)
+            .query(
+                (rs, rowNum) -> {
+                  String rawJson = rs.getString(3);
+                  return new CancerStudyTagsDTO(
+                      rs.getInt(1),
+                      rs.getString(2),
+                      (rawJson == null || rawJson.isBlank()) ? "{}" : rawJson);
+                })
+            .list();
+    return ResponseEntity.ok(tags);
   }
 }

@@ -64,10 +64,44 @@ public class StudyAvailabilityInterceptor implements MethodInterceptor {
   }
 
   private String findUnavailableStudy(Object arg, Map<String, String> unavailable) {
+    if (arg == null || arg instanceof Number || arg instanceof Boolean || arg instanceof Enum) {
+      return null;
+    }
     if (arg instanceof String text) {
       return match(text, unavailable);
     }
-    if (arg instanceof Number || arg instanceof Boolean || arg instanceof Enum) {
+    if (arg instanceof org.cbioportal.domain.cohort.SampleIdentifier si) {
+      String studyId = si.studyId() != null ? match(si.studyId(), unavailable) : null;
+      if (studyId != null) {
+        return studyId;
+      }
+      return si.sampleId() != null ? match(si.sampleId(), unavailable) : null;
+    }
+    if (arg instanceof Iterable<?> iterable) {
+      for (Object item : iterable) {
+        String studyId = findUnavailableStudy(item, unavailable);
+        if (studyId != null) {
+          return studyId;
+        }
+      }
+      return null;
+    }
+    if (arg instanceof Object[] array) {
+      for (Object item : array) {
+        String studyId = findUnavailableStudy(item, unavailable);
+        if (studyId != null) {
+          return studyId;
+        }
+      }
+      return null;
+    }
+    if (arg instanceof Map<?, ?> map) {
+      for (Object val : map.values()) {
+        String studyId = findUnavailableStudy(val, unavailable);
+        if (studyId != null) {
+          return studyId;
+        }
+      }
       return null;
     }
     JsonNode root;
