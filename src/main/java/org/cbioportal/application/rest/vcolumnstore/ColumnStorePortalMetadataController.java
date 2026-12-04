@@ -121,41 +121,51 @@ public class ColumnStorePortalMetadataController {
 
   @GetMapping(value = "/cancer-types", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<TypeOfCancerDTO>> getAllCancerTypes(
-      @RequestParam(defaultValue = "SUMMARY") String projection) {
-    List<TypeOfCancerDTO> cached = cancerTypesCache.getIfPresent("all");
-    if (cached != null) {
-      return ResponseEntity.ok(cached);
-    }
-    String sql =
-        """
-        SELECT
-            type_of_cancer_id,
-            name,
-            dedicated_color,
-            short_name,
-            parent
-        FROM type_of_cancer
-        ORDER BY type_of_cancer_id ASC
-        """;
-    try {
-      List<TypeOfCancerDTO> result =
+      @RequestParam(defaultValue = "SUMMARY") String projection,
+      @RequestParam(defaultValue = "10000000") int pageSize,
+      @RequestParam(defaultValue = "0") int pageNumber,
+      @RequestParam(required = false) String sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
+    List<TypeOfCancerDTO> all = cancerTypesCache.getIfPresent("all");
+    if (all == null) {
+      String sql =
+          """
+          SELECT
+              type_of_cancer_id,
+              name,
+              dedicated_color,
+              short_name,
+              parent
+          FROM type_of_cancer
+          ORDER BY type_of_cancer_id ASC
+          """;
+      all =
           List.copyOf(
               jdbcClient
                   .sql(sql)
                   .query(
                       (rs, rowNum) ->
                           new TypeOfCancerDTO(
-                              rs.getString("type_of_cancer_id"),
-                              rs.getString("name"),
-                              rs.getString("dedicated_color"),
-                              rs.getString("short_name"),
-                              rs.getString("parent")))
+                              rs.getString(1),
+                              rs.getString(2),
+                              rs.getString(3),
+                              rs.getString(4),
+                              rs.getString(5)))
                   .list());
-      cancerTypesCache.put("all", result);
-      return ResponseEntity.ok(result);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+      cancerTypesCache.put("all", all);
     }
+    List<TypeOfCancerDTO> ordered =
+        (sortBy != null && !sortBy.isBlank() && "DESC".equalsIgnoreCase(direction))
+            ? all.reversed()
+            : all;
+    int safeSize = Math.max(1, pageSize);
+    int from = Math.min(Math.max(0, pageNumber) * safeSize, ordered.size());
+    int to = Math.min(from + safeSize, ordered.size());
+    return ResponseEntity.ok(ordered.subList(from, to));
+  }
+
+  public ResponseEntity<List<TypeOfCancerDTO>> getAllCancerTypes(String projection) {
+    return getAllCancerTypes(projection, 10000000, 0, null, "ASC");
   }
 
   @GetMapping(value = "/cancer-types/{cancerTypeId}", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -194,14 +204,23 @@ public class ColumnStorePortalMetadataController {
 
   @GetMapping(value = "/info", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity getInfo() {
-    String dbVersion = "2.13.0";
+    String dbVersion = "3.3.0";
+    String genesetVersion = "";
+    String geneTableVersion = "";
     try {
-      dbVersion =
+      String[] row =
           jdbcClient
-              .sql("SELECT db_version FROM info LIMIT 1")
-              .query(String.class)
+              .sql(
+                  "SELECT db_schema_version, geneset_version, gene_table_version FROM info LIMIT 1")
+              .query(
+                  (rs, rowNum) -> new String[] {rs.getString(1), rs.getString(2), rs.getString(3)})
               .optional()
-              .orElse("2.13.0");
+              .orElse(null);
+      if (row != null) {
+        if (row[0] != null) dbVersion = row[0];
+        if (row[1] != null) genesetVersion = row[1];
+        if (row[2] != null) geneTableVersion = row[2];
+      }
     } catch (Exception ignored) {
     }
 
@@ -210,17 +229,14 @@ public class ColumnStorePortalMetadataController {
     info.put("dbVersion", dbVersion);
     info.put("gitBranch", gitBranch);
     info.put("gitCommitId", gitCommitId);
-    info.put("gitCommitIdAbbrev", gitCommitIdAbbrev);
     info.put("gitCommitIdDescribe", gitCommitIdDescribe);
     info.put("gitCommitIdDescribeShort", gitCommitIdDescribeShort);
     info.put("gitCommitMessageFull", gitCommitMessageFull);
     info.put("gitCommitMessageShort", gitCommitMessageShort);
     info.put("gitCommitMessageUserEmail", gitCommitUserEmail);
     info.put("gitCommitMessageUserName", gitCommitUserName);
-    info.put("geneTableVersion", "v1.0");
-    info.put("genesetVersion", "v1.0");
-    info.put("goRewriteVersion", "");
-    info.put("goRewriteJavaParityCommit", "");
+    info.put("geneTableVersion", geneTableVersion);
+    info.put("genesetVersion", genesetVersion);
     info.put("gitDirty", gitDirty);
     return ResponseEntity.ok(info);
   }
@@ -312,52 +328,45 @@ public class ColumnStorePortalMetadataController {
     return ResponseEntity.ok(list);
   }
 
+  public record CustomDriverAnnotationReportDTO(boolean hasBinary, java.util.Set<String> tiers) {}
+
   @PostMapping(
       value = "/custom-driver-annotation-report/fetch",
       consumes = MediaType.APPLICATION_JSON_VALUE,
       produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List<Map<String, Object>>> fetchCustomDriverAnnotationReport(
-      @RequestBody(required = false) List<String> studyIds) {
-    if (studyIds == null || studyIds.isEmpty()) {
-      return ResponseEntity.ok(Collections.emptyList());
+  public ResponseEntity<CustomDriverAnnotationReportDTO> fetchCustomDriverAnnotationReport(
+      @RequestBody(required = false) List<String> molecularProfileIds) {
+    if (molecularProfileIds == null || molecularProfileIds.isEmpty()) {
+      return ResponseEntity.ok(new CustomDriverAnnotationReportDTO(false, Collections.emptySet()));
     }
     String sql =
         """
         SELECT
-            cs.cancer_study_identifier AS study_id,
-            gp.stable_id AS molecular_profile_id,
             ada.driver_filter,
-            ada.driver_filter_annotation,
-            ada.driver_tiers_filter,
-            ada.driver_tiers_filter_annotation,
-            COUNT(*) AS count
+            ada.driver_tiers_filter
         FROM alteration_driver_annotation ada
         INNER JOIN genetic_profile gp ON ada.genetic_profile_id = gp.genetic_profile_id
-        INNER JOIN cancer_study cs ON gp.cancer_study_id = cs.cancer_study_id
-        WHERE cs.cancer_study_identifier IN (:studyIds)
-        GROUP BY cs.cancer_study_identifier, gp.stable_id, ada.driver_filter, ada.driver_filter_annotation,
-                 ada.driver_tiers_filter, ada.driver_tiers_filter_annotation
+        WHERE gp.stable_id IN (:profileIds)
         """;
-    List<Map<String, Object>> list =
-        jdbcClient
-            .sql(sql)
-            .param("studyIds", studyIds)
-            .query(
-                (rs, rowNum) -> {
-                  Map<String, Object> m = new LinkedHashMap<>();
-                  m.put("studyId", rs.getString("study_id"));
-                  m.put("molecularProfileId", rs.getString("molecular_profile_id"));
-                  m.put("driverFilter", rs.getString("driver_filter"));
-                  m.put("driverFilterAnnotation", rs.getString("driver_filter_annotation"));
-                  m.put("driverTiersFilter", rs.getString("driver_tiers_filter"));
-                  m.put(
-                      "driverTiersFilterAnnotation",
-                      rs.getString("driver_tiers_filter_annotation"));
-                  m.put("count", rs.getLong("count"));
-                  return m;
-                })
-            .list();
-    return ResponseEntity.ok(list);
+    boolean[] hasBinary = {false};
+    java.util.Set<String> tiers = new java.util.LinkedHashSet<>();
+    jdbcClient
+        .sql(sql)
+        .param("profileIds", molecularProfileIds)
+        .query(
+            (rs, rowNum) -> {
+              String df = rs.getString(1);
+              String dtf = rs.getString(2);
+              if (df != null && !df.isBlank()) {
+                hasBinary[0] = true;
+              }
+              if (dtf != null && !dtf.isBlank()) {
+                tiers.add(dtf);
+              }
+              return null;
+            })
+        .list();
+    return ResponseEntity.ok(new CustomDriverAnnotationReportDTO(hasBinary[0], tiers));
   }
 
   public record ClinicalAttributeCountFilter(List<String> studyIds) {}
@@ -414,7 +423,7 @@ public class ColumnStorePortalMetadataController {
         STREAM_OBJECT_MAPPER,
         () ->
             cnaRepository.streamCopyNumberSegments(
-                List.of(new SampleIdentifier(sampleId, studyId)),
+                List.of(new SampleIdentifier(studyId, sampleId)),
                 chromosome,
                 pageSize,
                 pageNumber,

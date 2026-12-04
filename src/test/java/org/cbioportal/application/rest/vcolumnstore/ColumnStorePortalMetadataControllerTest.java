@@ -205,9 +205,10 @@ class ColumnStorePortalMetadataControllerTest {
     assertEquals(1, controller.fetchResourceDefinitions(List.of("lgg_ucsf_2014")).getBody().size());
     assertTrue(controller.fetchResourceDefinitions(List.of()).getBody().isEmpty());
 
-    assertEquals(
-        1, controller.fetchCustomDriverAnnotationReport(List.of("lgg_ucsf_2014")).getBody().size());
-    assertTrue(controller.fetchCustomDriverAnnotationReport(List.of()).getBody().isEmpty());
+    var driverReport =
+        controller.fetchCustomDriverAnnotationReport(List.of("lgg_ucsf_2014_mutations")).getBody();
+    assertTrue(driverReport.hasBinary());
+    assertTrue(controller.fetchCustomDriverAnnotationReport(List.of()).getBody().tiers().isEmpty());
 
     assertEquals(1, controller.fetchStudyTags(List.of("lgg_ucsf_2014")).getBody().size());
     assertTrue(controller.fetchStudyTags(List.of()).getBody().isEmpty());

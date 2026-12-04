@@ -64,14 +64,17 @@ class ColumnStoreGeneControllerTest {
         .update();
     jdbcClient
         .sql(
-            "CREATE TABLE geneset (id INT, name VARCHAR(128), desc_text VARCHAR(256), ref_link VARCHAR(256))")
+            "CREATE TABLE geneset (id INT, external_id VARCHAR(128), name VARCHAR(128), description VARCHAR(256), ref_link VARCHAR(256))")
         .update();
     jdbcClient
-        .sql("INSERT INTO geneset VALUES (1, 'HALLMARK_P53', 'P53 pathway', 'http://ref')")
+        .sql("INSERT INTO geneset VALUES (1, 'M5939', 'HALLMARK_P53', 'P53 pathway', 'http://ref')")
         .update();
 
-    jdbcClient.sql("CREATE TABLE geneset_version (version VARCHAR(64))").update();
-    jdbcClient.sql("INSERT INTO geneset_version VALUES ('v7.5')").update();
+    jdbcClient
+        .sql(
+            "CREATE TABLE info (db_schema_version VARCHAR(32), geneset_version VARCHAR(64), gene_table_version VARCHAR(64))")
+        .update();
+    jdbcClient.sql("INSERT INTO info VALUES ('3.3.0', 'msigdb_v2025.1.Hs', 'hgnc_v7')").update();
     jdbcClient
         .sql(
             "CREATE TABLE geneset_hierarchy_node (node_id INT, node_name VARCHAR(64), parent_id INT)")
@@ -137,9 +140,17 @@ class ColumnStoreGeneControllerTest {
             .getStatusCode()
             .value());
 
+    org.cbioportal.domain.gene.GenePanel gp =
+        new org.cbioportal.domain.gene.GenePanel(1, "IMPACT468", "MSK-IMPACT 468", List.of());
+    when(genePanelRepository.fetchGenePanels(List.of("IMPACT468"), ProjectionType.SUMMARY))
+        .thenReturn(List.of(gp));
+    when(genePanelRepository.getGenePanel("IMPACT468", ProjectionType.DETAILED))
+        .thenReturn(Optional.of(gp));
+    when(genePanelRepository.getGenePanel("NOPE", ProjectionType.DETAILED))
+        .thenReturn(Optional.empty());
     assertEquals(1, controller.fetchGenePanels(List.of("IMPACT468")).getBody().size());
     assertTrue(controller.fetchGenePanels(List.of()).getBody().isEmpty());
-    assertEquals("IMPACT468", controller.getGenePanel("IMPACT468").getBody().genePanelId());
+    assertEquals("IMPACT468", controller.getGenePanel("IMPACT468").getBody().getGenePanelId());
     assertEquals(404, controller.getGenePanel("NOPE").getStatusCode().value());
 
     GenePanelData gpd = mock(GenePanelData.class);
@@ -184,7 +195,7 @@ class ColumnStoreGeneControllerTest {
             .size());
     assertTrue(controller.fetchGenePanelDataInProfile("mp1", null).getBody().isEmpty());
 
-    assertEquals(1, controller.getAllGenesets(null, "SUMMARY").getBody().size());
+    assertEquals(1, controller.getAllGenesets(null, "SUMMARY", 100, 0, "ASC").getBody().size());
     var genesetById = controller.getGeneset("1");
     assertEquals(200, genesetById.getStatusCode().value());
     assertEquals("HALLMARK_P53", genesetById.getBody().name());

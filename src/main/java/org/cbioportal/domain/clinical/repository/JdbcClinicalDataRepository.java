@@ -456,7 +456,7 @@ public class JdbcClinicalDataRepository implements ClinicalDataRepository {
       List<String> studyIds,
       ClinicalDataType clinicalDataType,
       Map<String, Object> params) {
-    StringBuilder where = new StringBuilder(" WHERE cd.type = :clinicalDataType");
+    StringBuilder where = new StringBuilder(" WHERE cd.type = :clinicalDataType AND cd.is_na = 0");
     params.put("clinicalDataType", clinicalDataType.dbValue());
 
     if (studyIds != null && !studyIds.isEmpty()) {

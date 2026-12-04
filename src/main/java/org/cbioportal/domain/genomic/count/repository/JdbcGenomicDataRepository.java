@@ -41,7 +41,7 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
       String label,
       String value,
       int count,
-      int uniqueCount,
+      Integer uniqueCount,
       List<String> sampleIds) {}
 
   private static final RowMapper<FlatGenomicCountRow> FLAT_CNA_COUNT_ROW_MAPPER =
@@ -53,8 +53,8 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
             rs.getString(3), // 3: label
             rs.getString(4), // 4: value
             count,
-            count,
-            List.of());
+            null,
+            null);
       };
 
   private static final RowMapper<FlatGenomicCountRow> FLAT_MUTATION_TYPE_ROW_MAPPER =
@@ -140,7 +140,7 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
             + "), genomic_numerical_sum AS ("
             + "SELECT attributeId, sum(count) AS genomic_numerical_count FROM genomic_numerical_query GROUP BY attributeId"
             + ") SELECT attributeId, value, count FROM genomic_numerical_query "
-            + "UNION ALL SELECT coalesce((SELECT attributeId FROM genomic_numerical_sum LIMIT 1), concat(:gd_firstHugo, :gd_profileType)) AS attributeId, "
+            + "UNION ALL SELECT coalesce((SELECT CAST(attributeId AS Nullable(String)) FROM genomic_numerical_sum LIMIT 1), concat(:gd_firstHugo, :gd_profileType)) AS attributeId, "
             + "'NA' AS value, "
             + "cast(((SELECT count(DISTINCT sample_unique_id) FROM sample_derived WHERE "
             + studyScope
@@ -189,8 +189,8 @@ public class JdbcGenomicDataRepository implements GenomicDataRepository {
             + "GROUP BY hugo_gene_symbol, alteration_value"
             + "), cna_sum AS ("
             + "SELECT hugoGeneSymbol, sum(count) AS cna_count FROM cna_count_query GROUP BY hugoGeneSymbol"
-            + ") SELECT hugoGeneSymbol, profileType, label, value, count FROM cna_count_query "
-            + "UNION ALL SELECT coalesce((SELECT hugoGeneSymbol FROM cna_sum LIMIT 1), :gd_firstHugo) AS hugoGeneSymbol, "
+            + ") SELECT CAST(hugoGeneSymbol AS String) AS hugoGeneSymbol, profileType, label, value, count FROM cna_count_query "
+            + "UNION ALL SELECT coalesce((SELECT CAST(hugoGeneSymbol AS Nullable(String)) FROM cna_sum LIMIT 1), :gd_firstHugo) AS hugoGeneSymbol, "
             + ":gd_profileType AS profileType, 'NA' AS label, 'NA' AS value, "
             + "cast(((SELECT count(DISTINCT sample_unique_id) FROM sample_derived WHERE "
             + studyScope

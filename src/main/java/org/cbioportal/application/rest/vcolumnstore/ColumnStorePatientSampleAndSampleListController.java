@@ -68,7 +68,19 @@ public class ColumnStorePatientSampleAndSampleListController {
 
   @GetMapping(value = "/sample-lists", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<SampleListDTO>> getAllSampleLists(
-      @RequestParam(required = false) String studyId) {
+      @RequestParam(required = false) String studyId,
+      @RequestParam(defaultValue = "SUMMARY") String projection,
+      @RequestParam(defaultValue = "10000000") int pageSize,
+      @RequestParam(defaultValue = "0") int pageNumber,
+      @RequestParam(required = false) String sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
+    String dir =
+        (sortBy != null && !sortBy.isBlank() && "DESC".equalsIgnoreCase(direction))
+            ? "DESC"
+            : "ASC";
+    int safeSize = Math.max(1, pageSize);
+    int offset = Math.max(0, pageNumber) * safeSize;
+    boolean detailed = "DETAILED".equalsIgnoreCase(projection);
     String sql =
         studyId == null || studyId.isBlank()
             ? """
@@ -80,8 +92,10 @@ public class ColumnStorePatientSampleAndSampleListController {
 				    sl.category
 				FROM sample_list sl
 				INNER JOIN cancer_study cs ON sl.cancer_study_id = cs.cancer_study_id
-				LIMIT 1000
+				ORDER BY sl.stable_id %s
+				LIMIT :limit OFFSET :offset
 				"""
+                .formatted(dir)
             : """
 				SELECT
 				    sl.stable_id AS sample_list_id,
@@ -92,8 +106,11 @@ public class ColumnStorePatientSampleAndSampleListController {
 				FROM sample_list sl
 				INNER JOIN cancer_study cs ON sl.cancer_study_id = cs.cancer_study_id
 				WHERE cs.cancer_study_identifier = :studyId
-				""";
-    var spec = jdbcClient.sql(sql);
+				ORDER BY sl.stable_id %s
+				LIMIT :limit OFFSET :offset
+				"""
+                .formatted(dir);
+    var spec = jdbcClient.sql(sql).param("limit", safeSize).param("offset", offset);
     if (studyId != null && !studyId.isBlank()) {
       spec.param("studyId", studyId);
     }
@@ -106,10 +123,54 @@ public class ColumnStorePatientSampleAndSampleListController {
                         rs.getString(3),
                         rs.getString(4),
                         rs.getString(5),
-                        Collections.emptyList(),
-                        0))
+                        null,
+                        null))
             .list();
-    return ResponseEntity.ok(list);
+    return ResponseEntity.ok(detailed ? attachSampleIds(list) : list);
+  }
+
+  public ResponseEntity<List<SampleListDTO>> getAllSampleLists(String studyId) {
+    return getAllSampleLists(studyId, "SUMMARY", 10000000, 0, null, "ASC");
+  }
+
+  private List<SampleListDTO> attachSampleIds(List<SampleListDTO> lists) {
+    if (lists.isEmpty()) {
+      return lists;
+    }
+    List<String> ids = lists.stream().map(SampleListDTO::sampleListId).toList();
+    java.util.Map<String, List<String>> map = new java.util.LinkedHashMap<>();
+    jdbcClient
+        .sql(
+            """
+            SELECT sl.stable_id, s.stable_id
+            FROM sample_list sl
+            INNER JOIN sample_list_list sll ON sl.list_id = sll.list_id
+            INNER JOIN sample s ON sll.sample_id = s.internal_id
+            WHERE sl.stable_id IN (:ids)
+            ORDER BY s.stable_id ASC
+            """)
+        .param("ids", ids)
+        .query(
+            (rs, rowNum) -> {
+              map.computeIfAbsent(rs.getString(1), k -> new java.util.ArrayList<>())
+                  .add(rs.getString(2));
+              return null;
+            })
+        .list();
+    return lists.stream()
+        .map(
+            sl -> {
+              List<String> sids = map.getOrDefault(sl.sampleListId(), Collections.emptyList());
+              return new SampleListDTO(
+                  sl.sampleListId(),
+                  sl.studyId(),
+                  sl.name(),
+                  sl.description(),
+                  sl.category(),
+                  sids,
+                  sids.size());
+            })
+        .toList();
   }
 
   @PostMapping(
@@ -117,10 +178,12 @@ public class ColumnStorePatientSampleAndSampleListController {
       consumes = MediaType.APPLICATION_JSON_VALUE,
       produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<SampleListDTO>> fetchSampleLists(
-      @RequestBody(required = false) List<String> sampleListIds) {
+      @RequestBody(required = false) List<String> sampleListIds,
+      @RequestParam(defaultValue = "SUMMARY") String projection) {
     if (sampleListIds == null || sampleListIds.isEmpty()) {
-      return getAllSampleLists(null);
+      return getAllSampleLists(null, projection, 10000000, 0, null, "ASC");
     }
+    boolean detailed = "DETAILED".equalsIgnoreCase(projection);
     String sql =
         """
 				SELECT
@@ -145,10 +208,14 @@ public class ColumnStorePatientSampleAndSampleListController {
                         rs.getString(3),
                         rs.getString(4),
                         rs.getString(5),
-                        Collections.emptyList(),
-                        0))
+                        null,
+                        null))
             .list();
-    return ResponseEntity.ok(list);
+    return ResponseEntity.ok(detailed ? attachSampleIds(list) : list);
+  }
+
+  public ResponseEntity<List<SampleListDTO>> fetchSampleLists(List<String> sampleListIds) {
+    return fetchSampleLists(sampleListIds, "SUMMARY");
   }
 
   @GetMapping(value = "/sample-lists/{sampleListId}", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -177,9 +244,10 @@ public class ColumnStorePatientSampleAndSampleListController {
                     rs.getString(3),
                     rs.getString(4),
                     rs.getString(5),
-                    Collections.emptyList(),
-                    0))
+                    null,
+                    null))
         .optional()
+        .map(sl -> attachSampleIds(List.of(sl)).get(0))
         .map(ResponseEntity::ok)
         .orElseGet(() -> ResponseEntity.notFound().build());
   }
@@ -229,7 +297,16 @@ public class ColumnStorePatientSampleAndSampleListController {
       value = "/studies/{studyId}/sample-lists",
       produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<SampleListDTO>> getAllSampleListsInStudy(
-      @PathVariable String studyId) {
-    return getAllSampleLists(studyId);
+      @PathVariable String studyId,
+      @RequestParam(defaultValue = "SUMMARY") String projection,
+      @RequestParam(defaultValue = "10000000") int pageSize,
+      @RequestParam(defaultValue = "0") int pageNumber,
+      @RequestParam(required = false) String sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
+    return getAllSampleLists(studyId, projection, pageSize, pageNumber, sortBy, direction);
+  }
+
+  public ResponseEntity<List<SampleListDTO>> getAllSampleListsInStudy(String studyId) {
+    return getAllSampleLists(studyId, "SUMMARY", 10000000, 0, null, "ASC");
   }
 }

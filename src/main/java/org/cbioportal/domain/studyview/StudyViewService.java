@@ -329,11 +329,17 @@ public class StudyViewService {
     int mutated = counts.getOrDefault("mutatedCount", 0);
     int notMutated = counts.getOrDefault("notMutatedCount", 0);
     int notProfiled = counts.getOrDefault("notProfiledCount", 0);
-    List<GenomicDataCount> items =
-        List.of(
-            GenomicDataCount.simple("MUTATED", "Mutated", mutated),
-            GenomicDataCount.simple("NOT_MUTATED", "Not Mutated", notMutated),
-            GenomicDataCount.simple("NOT_PROFILED", "Not Profiled", notProfiled));
+    List<GenomicDataCount> items = new ArrayList<>(3);
+    if (mutated > 0) {
+      items.add(new GenomicDataCount("MUTATED", "Mutated", mutated, mutated, null));
+    }
+    if (notMutated > 0) {
+      items.add(new GenomicDataCount("NOT_MUTATED", "Not Mutated", notMutated, notMutated, null));
+    }
+    if (notProfiled > 0) {
+      items.add(
+          new GenomicDataCount("NOT_PROFILED", "Not Profiled", notProfiled, notProfiled, null));
+    }
     return new GenomicDataCountItem(filter.hugoGeneSymbol(), filter.profileType(), items);
   }
 }

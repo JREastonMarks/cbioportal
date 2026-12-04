@@ -1,10 +1,12 @@
 package org.cbioportal.application.rest.response;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 import org.cbioportal.domain.study.CancerType;
 import org.cbioportal.domain.study.ResourceCount;
 
+@JsonInclude(JsonInclude.Include.NON_NULL)
 @Schema(name = "CancerStudyMetadata", description = "Represents a cancer study")
 public record CancerStudyMetadataDTO(
     String studyId,

@@ -318,14 +318,31 @@ public class ColumnStoreMolecularProfileAndMutationController {
     List<String> sampleIds = filter != null ? filter.sampleIds() : null;
 
     if (projection == ProjectionType.META) {
-      CountMeta meta =
-          useSampleList
-              ? cnaRepository.getMetaDiscreteCopyNumbersBySampleListId(
-                  molecularProfileId, filter.sampleListId(), geneIds, altTypes)
-              : cnaRepository.getMetaDiscreteCopyNumbersBySampleIds(
-                  molecularProfileId, sampleIds != null ? sampleIds : List.of(), geneIds, altTypes);
+      long count;
+      if (altTypes.contains(0)) {
+        count =
+            fetchMolecularDataUseCase
+                .fetchInProfile(
+                    molecularProfileId,
+                    useSampleList ? filter.sampleListId() : null,
+                    useSampleList ? null : (sampleIds != null ? sampleIds : List.of()),
+                    geneIds,
+                    false)
+                .size();
+      } else {
+        CountMeta meta =
+            useSampleList
+                ? cnaRepository.getMetaDiscreteCopyNumbersBySampleListId(
+                    molecularProfileId, filter.sampleListId(), geneIds, altTypes)
+                : cnaRepository.getMetaDiscreteCopyNumbersBySampleIds(
+                    molecularProfileId,
+                    sampleIds != null ? sampleIds : List.of(),
+                    geneIds,
+                    altTypes);
+        count = meta.totalCount();
+      }
       HttpHeaders headers = new HttpHeaders();
-      headers.add(JsonStreamingResponseUtil.TOTAL_COUNT_HEADER, String.valueOf(meta.totalCount()));
+      headers.add(JsonStreamingResponseUtil.TOTAL_COUNT_HEADER, String.valueOf(count));
       return new ResponseEntity<>(headers, HttpStatus.OK);
     }
 
@@ -535,14 +552,11 @@ public class ColumnStoreMolecularProfileAndMutationController {
 
       List<VariantCountDTO> result = new java.util.ArrayList<>();
       for (VariantCountIdentifier v : variants) {
-        if (v.entrezGeneId() == null) {
+        if (v.entrezGeneId() == null || v.keyword() == null || v.keyword().isBlank()) {
           continue;
         }
         long geneCnt = geneCounts.getOrDefault(v.entrezGeneId(), 0L);
-        long kwCnt =
-            v.keyword() != null
-                ? keywordCounts.getOrDefault(v.entrezGeneId() + "\u0000" + v.keyword(), 0L)
-                : 0L;
+        long kwCnt = keywordCounts.getOrDefault(v.entrezGeneId() + "\u0000" + v.keyword(), 0L);
         if (geneCnt > 0 || kwCnt > 0) {
           result.add(
               new VariantCountDTO(

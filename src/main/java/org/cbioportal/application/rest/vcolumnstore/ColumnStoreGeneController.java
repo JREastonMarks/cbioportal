@@ -11,7 +11,6 @@ import org.cbioportal.application.rest.mapper.GeneMapper;
 import org.cbioportal.application.rest.mapper.GenePanelMapper;
 import org.cbioportal.application.rest.response.GeneDTO;
 import org.cbioportal.application.rest.response.GenesetDTO;
-import org.cbioportal.application.rest.response.GenesetVersionDTO;
 import org.cbioportal.application.rest.streaming.JsonStreamingResponseUtil;
 import org.cbioportal.domain.common.ProjectionType;
 import org.cbioportal.domain.gene.Gene;
@@ -185,61 +184,49 @@ public class ColumnStoreGeneController {
           @RequestParam(defaultValue = "0") int pageNumber,
           @RequestParam(required = false) String sortBy,
           @RequestParam(defaultValue = "ASC") String direction) {
-    return ResponseEntity.ok(
+    List<org.cbioportal.application.rest.response.GenePanelDTO> dtos =
         GenePanelMapper.INSTANCE.toDtos(
             genePanelRepository.getAllGenePanels(
-                projection, pageSize, pageNumber, sortBy, direction)));
+                projection, pageSize, pageNumber, sortBy, direction));
+    if (projection != ProjectionType.DETAILED) {
+      dtos.forEach(d -> d.setGenes(null));
+    }
+    return ResponseEntity.ok(dtos);
   }
 
   @PostMapping(
       value = "/gene-panels/fetch",
       consumes = MediaType.APPLICATION_JSON_VALUE,
       produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List<GenePanelDTO>> fetchGenePanels(
-      @RequestBody(required = false) List<String> genePanelIds) {
+  public ResponseEntity<List<org.cbioportal.application.rest.response.GenePanelDTO>>
+      fetchGenePanels(
+          @RequestBody(required = false) List<String> genePanelIds,
+          @RequestParam(defaultValue = "SUMMARY") ProjectionType projection) {
     if (genePanelIds == null || genePanelIds.isEmpty()) {
       return ResponseEntity.ok(Collections.emptyList());
     }
-    String sql =
-        "SELECT gene_panel_id, description FROM gene_panel WHERE gene_panel_id IN (:panelIds)";
-    try {
-      List<GenePanelDTO> panels =
-          jdbcClient
-              .sql(sql)
-              .param("panelIds", genePanelIds)
-              .query(
-                  (rs, rowNum) ->
-                      new GenePanelDTO(
-                          rs.getString("gene_panel_id"),
-                          rs.getString("description"),
-                          Collections.emptyList()))
-              .list();
-      return ResponseEntity.ok(panels);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
+    List<org.cbioportal.application.rest.response.GenePanelDTO> dtos =
+        GenePanelMapper.INSTANCE.toDtos(
+            genePanelRepository.fetchGenePanels(genePanelIds, projection));
+    if (projection != ProjectionType.DETAILED) {
+      dtos.forEach(d -> d.setGenes(null));
     }
+    return ResponseEntity.ok(dtos);
+  }
+
+  public ResponseEntity<List<org.cbioportal.application.rest.response.GenePanelDTO>>
+      fetchGenePanels(List<String> genePanelIds) {
+    return fetchGenePanels(genePanelIds, ProjectionType.SUMMARY);
   }
 
   @GetMapping(value = "/gene-panels/{genePanelId}", produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<GenePanelDTO> getGenePanel(@PathVariable String genePanelId) {
-    String sql =
-        "SELECT gene_panel_id, description FROM gene_panel WHERE gene_panel_id = :panelId LIMIT 1";
-    try {
-      return jdbcClient
-          .sql(sql)
-          .param("panelId", genePanelId)
-          .query(
-              (rs, rowNum) ->
-                  new GenePanelDTO(
-                      rs.getString("gene_panel_id"),
-                      rs.getString("description"),
-                      Collections.emptyList()))
-          .optional()
-          .map(ResponseEntity::ok)
-          .orElseGet(() -> ResponseEntity.notFound().build());
-    } catch (Exception e) {
-      return ResponseEntity.notFound().build();
-    }
+  public ResponseEntity<org.cbioportal.application.rest.response.GenePanelDTO> getGenePanel(
+      @PathVariable String genePanelId) {
+    return genePanelRepository
+        .getGenePanel(genePanelId, ProjectionType.DETAILED)
+        .map(GenePanelMapper.INSTANCE::toDto)
+        .map(ResponseEntity::ok)
+        .orElseGet(() -> ResponseEntity.notFound().build());
   }
 
   public record GenePanelDataFilter(String sampleListId, List<String> sampleIds) {}
@@ -377,67 +364,70 @@ public class ColumnStoreGeneController {
   @GetMapping(value = "/genesets", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<List<GenesetDTO>> getAllGenesets(
       @RequestParam(required = false) String keyword,
-      @RequestParam(defaultValue = "SUMMARY") String projection) {
-    String sql =
-        """
-        SELECT
-            id,
-            name,
-            desc_text,
-            ref_link
-        FROM geneset
-        ORDER BY id ASC
-        """;
-    try {
-      List<GenesetDTO> genesets =
-          jdbcClient
-              .sql(sql)
-              .query(
-                  (rs, rowNum) ->
-                      new GenesetDTO(
-                          rs.getObject("id", Long.class),
-                          rs.getString("name"),
-                          rs.getString("desc_text"),
-                          null,
-                          null,
-                          rs.getString("ref_link")))
-              .list();
-      return ResponseEntity.ok(genesets);
-    } catch (Exception e) {
-      // If geneset tables haven't been loaded into ClickHouse yet, an empty array
-      // cleanly tells validateData.py that 0 MSigDB genesets are registered.
-      return ResponseEntity.ok(Collections.emptyList());
+      @RequestParam(defaultValue = "SUMMARY") String projection,
+      @RequestParam(defaultValue = "10000000") int pageSize,
+      @RequestParam(defaultValue = "0") int pageNumber,
+      @RequestParam(required = false) String sortBy,
+      @RequestParam(defaultValue = "ASC") String direction) {
+    String dir =
+        (sortBy != null && !sortBy.isBlank() && "DESC".equalsIgnoreCase(direction))
+            ? "DESC"
+            : "ASC";
+    StringBuilder sql =
+        new StringBuilder(
+            """
+            SELECT
+                external_id,
+                name,
+                description,
+                ref_link
+            FROM geneset
+            """);
+    java.util.Map<String, Object> params = new java.util.LinkedHashMap<>();
+    if (keyword != null && !keyword.isBlank()) {
+      sql.append(
+          " WHERE positionCaseInsensitive(name, :kw) > 0 OR positionCaseInsensitive(description, :kw) > 0");
+      params.put("kw", keyword.trim());
     }
+    sql.append(" ORDER BY name ").append(dir).append(" LIMIT :limit OFFSET :offset");
+    params.put("limit", Math.max(1, pageSize));
+    params.put("offset", Math.max(0, pageNumber) * Math.max(1, pageSize));
+
+    List<GenesetDTO> genesets =
+        jdbcClient
+            .sql(sql.toString())
+            .params(params)
+            .query(
+                (rs, rowNum) ->
+                    new GenesetDTO(
+                        rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+            .list();
+    return ResponseEntity.ok(genesets);
+  }
+
+  public ResponseEntity<List<GenesetDTO>> getAllGenesets(
+      String keyword, String projection, int pageSize, int pageNumber, String direction) {
+    return getAllGenesets(keyword, projection, pageSize, pageNumber, null, direction);
   }
 
   @GetMapping(value = "/genesets/{genesetId}", produces = MediaType.APPLICATION_JSON_VALUE)
   public ResponseEntity<GenesetDTO> getGeneset(@PathVariable String genesetId) {
     String sql =
         """
-        SELECT id, name, desc_text, ref_link
+        SELECT external_id, name, description, ref_link
         FROM geneset
-        WHERE name = :genesetId OR toString(id) = :genesetId
+        WHERE external_id = :genesetId OR name = :genesetId OR toString(id) = :genesetId
         LIMIT 1
         """;
-    try {
-      return jdbcClient
-          .sql(sql)
-          .param("genesetId", genesetId)
-          .query(
-              (rs, rowNum) ->
-                  new GenesetDTO(
-                      rs.getObject("id", Long.class),
-                      rs.getString("name"),
-                      rs.getString("desc_text"),
-                      null,
-                      null,
-                      rs.getString("ref_link")))
-          .optional()
-          .map(ResponseEntity::ok)
-          .orElseGet(() -> ResponseEntity.notFound().build());
-    } catch (Exception e) {
-      return ResponseEntity.notFound().build();
-    }
+    return jdbcClient
+        .sql(sql)
+        .param("genesetId", genesetId)
+        .query(
+            (rs, rowNum) ->
+                new GenesetDTO(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+        .optional()
+        .map(ResponseEntity::ok)
+        .orElseGet(() -> ResponseEntity.notFound().build());
   }
 
   @PostMapping(
@@ -451,59 +441,31 @@ public class ColumnStoreGeneController {
     }
     String sql =
         """
-        SELECT id, name, desc_text, ref_link
+        SELECT external_id, name, description, ref_link
         FROM geneset
-        WHERE name IN (:ids)
+        WHERE external_id IN (:ids) OR name IN (:ids)
         """;
-    try {
-      List<GenesetDTO> genesets =
-          jdbcClient
-              .sql(sql)
-              .param("ids", genesetIds)
-              .query(
-                  (rs, rowNum) ->
-                      new GenesetDTO(
-                          rs.getObject("id", Long.class),
-                          rs.getString("name"),
-                          rs.getString("desc_text"),
-                          null,
-                          null,
-                          rs.getString("ref_link")))
-              .list();
-      return ResponseEntity.ok(genesets);
-    } catch (Exception e) {
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+    List<GenesetDTO> genesets =
+        jdbcClient
+            .sql(sql)
+            .param("ids", genesetIds)
+            .query(
+                (rs, rowNum) ->
+                    new GenesetDTO(
+                        rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)))
+            .list();
+    return ResponseEntity.ok(genesets);
   }
 
   @GetMapping(value = "/genesets/version", produces = MediaType.APPLICATION_JSON_VALUE)
-  public ResponseEntity<List<GenesetVersionDTO>> getGenesetVersions() {
-    String sql =
-        """
-        SELECT
-            external_data_source_name,
-            external_data_source_version,
-            external_data_source_desc,
-            external_data_source_url
-        FROM external_data_source
-        """;
-    try {
-      List<GenesetVersionDTO> versions =
-          jdbcClient
-              .sql(sql)
-              .query(
-                  (rs, rowNum) ->
-                      new GenesetVersionDTO(
-                          rs.getString("external_data_source_name"),
-                          rs.getString("external_data_source_version"),
-                          rs.getString("external_data_source_desc"),
-                          rs.getString("external_data_source_url")))
-              .list();
-      return ResponseEntity.ok(versions);
-    } catch (Exception e) {
-      // Valid empty state when MSigDB/external_data_source has not been seeded
-      return ResponseEntity.ok(Collections.emptyList());
-    }
+  public ResponseEntity<String> getGenesetVersions() {
+    String version =
+        jdbcClient
+            .sql("SELECT geneset_version FROM info LIMIT 1")
+            .query((rs, rowNum) -> rs.getString(1))
+            .optional()
+            .orElse("");
+    return ResponseEntity.ok("\"" + (version == null ? "" : version) + "\"");
   }
 
   @GetMapping(value = "/geneset-hierarchy", produces = MediaType.APPLICATION_JSON_VALUE)
