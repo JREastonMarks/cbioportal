@@ -675,60 +675,35 @@ public class ColumnStoreMolecularProfileAndMutationController {
     if (identifiers == null || identifiers.isEmpty()) {
       return ResponseEntity.ok(Collections.emptyList());
     }
-    List<Integer> geneIds =
+    List<MutationPositionIdentifier> valid =
         identifiers.stream()
-            .map(MutationPositionIdentifier::entrezGeneId)
-            .filter(java.util.Objects::nonNull)
-            .distinct()
+            .filter(
+                id ->
+                    id.entrezGeneId() != null
+                        && id.proteinPosStart() != null
+                        && id.proteinPosEnd() != null)
             .toList();
-    List<Integer> starts =
-        identifiers.stream()
-            .map(MutationPositionIdentifier::proteinPosStart)
-            .filter(java.util.Objects::nonNull)
-            .distinct()
-            .toList();
-    List<Integer> ends =
-        identifiers.stream()
-            .map(MutationPositionIdentifier::proteinPosEnd)
-            .filter(java.util.Objects::nonNull)
-            .distinct()
-            .toList();
-    if (geneIds.isEmpty() || starts.isEmpty() || ends.isEmpty()) {
+    if (valid.isEmpty()) {
       return ResponseEntity.ok(Collections.emptyList());
     }
-    Map<String, Integer> counts = new LinkedHashMap<>();
-    jdbcClient
-        .sql(
-            """
-            SELECT
-                entrezGeneId,
-                proteinPosStart,
-                proteinPosEnd,
-                cast(COUNT(*) AS Int32) AS cnt
-            FROM mutation_derived
-            WHERE entrezGeneId IN (:geneIds)
-              AND proteinPosStart IN (:starts)
-              AND proteinPosEnd IN (:ends)
-            GROUP BY entrezGeneId, proteinPosStart, proteinPosEnd
-            """)
-        .param("geneIds", geneIds)
-        .param("starts", starts)
-        .param("ends", ends)
-        .query(
-            (rs, rowNum) -> {
-              counts.put(rs.getInt(1) + ":" + rs.getInt(2) + ":" + rs.getInt(3), rs.getInt(4));
-              return null;
-            })
-        .list();
-
-    List<MutationCountByPositionDTO> result = new java.util.ArrayList<>(identifiers.size());
-    for (MutationPositionIdentifier id : identifiers) {
-      if (id.entrezGeneId() == null || id.proteinPosStart() == null || id.proteinPosEnd() == null) {
-        continue;
-      }
+    List<MutationCountByPositionDTO> result = new java.util.ArrayList<>(valid.size());
+    for (MutationPositionIdentifier id : valid) {
       int cnt =
-          counts.getOrDefault(
-              id.entrezGeneId() + ":" + id.proteinPosStart() + ":" + id.proteinPosEnd(), 0);
+          jdbcClient
+              .sql(
+                  """
+                  SELECT cast(COUNT(*) AS Int32)
+                  FROM mutation_derived
+                  WHERE entrezGeneId = :geneId
+                    AND proteinPosStart <= :posEnd
+                    AND proteinPosEnd >= :posStart
+                  """)
+              .param("geneId", id.entrezGeneId())
+              .param("posStart", id.proteinPosStart())
+              .param("posEnd", id.proteinPosEnd())
+              .query((rs, rowNum) -> rs.getInt(1))
+              .optional()
+              .orElse(0);
       result.add(
           new MutationCountByPositionDTO(
               id.entrezGeneId(), id.proteinPosStart(), id.proteinPosEnd(), cnt));
