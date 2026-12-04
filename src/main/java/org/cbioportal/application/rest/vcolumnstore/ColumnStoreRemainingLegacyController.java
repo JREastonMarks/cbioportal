@@ -681,4 +681,190 @@ public class ColumnStoreRemainingLegacyController {
             .list();
     return ResponseEntity.ok(rows);
   }
+
+  @PreAuthorize(
+      "hasPermission(#studyId, 'CancerStudyId', T(org.cbioportal.domain.security.AccessLevel).READ)")
+  @GetMapping(
+      value = "/studies/{studyId}/resource-definitions/{resourceId}",
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<Map<String, Object>> getResourceDefinitionById(
+      @PathVariable String studyId, @PathVariable String resourceId) {
+    try {
+      return jdbcClient
+          .sql(
+              """
+              SELECT
+                  rd.resource_id,
+                  rd.display_name,
+                  rd.description,
+                  rd.resource_type,
+                  rd.open_by_default,
+                  rd.priority,
+                  rd.custom_metadata
+              FROM resource_definition rd
+              INNER JOIN cancer_study cs ON rd.cancer_study_id = cs.cancer_study_id
+              WHERE cs.cancer_study_identifier = :studyId AND rd.resource_id = :resourceId
+              LIMIT 1
+              """)
+          .param("studyId", studyId)
+          .param("resourceId", resourceId)
+          .query(
+              (rs, rowNum) -> {
+                Map<String, Object> m = new java.util.LinkedHashMap<>();
+                m.put("resourceId", rs.getString(1));
+                m.put("displayName", rs.getString(2));
+                m.put("description", rs.getString(3));
+                m.put("resourceType", rs.getString(4));
+                m.put("openByDefault", rs.getBoolean(5));
+                m.put("priority", rs.getInt(6));
+                m.put("studyId", studyId);
+                return m;
+              })
+          .optional()
+          .map(ResponseEntity::ok)
+          .orElseGet(() -> ResponseEntity.notFound().build());
+    } catch (Exception e) {
+      return ResponseEntity.notFound().build();
+    }
+  }
+
+  @PreAuthorize(
+      "hasPermission(#studyIds, 'Collection<CancerStudyId>', T(org.cbioportal.domain.security.AccessLevel).READ)")
+  @PostMapping(
+      value = "/namespace-attributes/fetch",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<List<Map<String, Object>>> fetchNamespaceAttributes(
+      @RequestBody(required = false) List<String> studyIds) {
+    return ResponseEntity.ok(Collections.emptyList());
+  }
+
+  @PostMapping(
+      value = "/namespace-data/fetch",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<List<Map<String, Object>>> fetchNamespaceData(
+      @RequestBody(required = false) Object filter) {
+    return ResponseEntity.ok(Collections.emptyList());
+  }
+
+  @PreAuthorize("hasPermission(#studyViewFilter, 'StudyViewFilter', 'READ')")
+  @PostMapping(
+      value = "/clinical-data-violin-plots/fetch",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<Map<String, Object>> fetchClinicalDataViolinPlots(
+      @RequestParam String categoricalAttributeId,
+      @RequestParam String numericalAttributeId,
+      @RequestParam(required = false) java.math.BigDecimal axisStart,
+      @RequestParam(required = false) java.math.BigDecimal axisEnd,
+      @RequestParam(required = false, defaultValue = "100") java.math.BigDecimal numCurvePoints,
+      @RequestParam(required = false, defaultValue = "false") Boolean logScale,
+      @RequestParam(required = false, defaultValue = "1") java.math.BigDecimal sigmaMultiplier,
+      @RequestBody(required = false)
+          org.cbioportal.domain.studyview.StudyViewFilter studyViewFilter) {
+    if (studyViewFilter == null || studyViewFilter.uniqueStudyIds().isEmpty()) {
+      Map<String, Object> empty = new java.util.LinkedHashMap<>();
+      empty.put("rows", Collections.emptyList());
+      empty.put("axisStart", axisStart != null ? axisStart.doubleValue() : null);
+      empty.put("axisEnd", axisEnd != null ? axisEnd.doubleValue() : null);
+      return ResponseEntity.ok(empty);
+    }
+    List<String> studyIds = new java.util.ArrayList<>(studyViewFilter.uniqueStudyIds());
+    Map<String, Object> params = new java.util.LinkedHashMap<>();
+    params.put("studyIds", studyIds);
+    params.put("catAttr", categoricalAttributeId);
+    params.put("numAttr", numericalAttributeId);
+
+    StringBuilder sampleFilterSql = new StringBuilder();
+    if (studyViewFilter.sampleIdentifiers() != null
+        && !studyViewFilter.sampleIdentifiers().isEmpty()) {
+      List<String> sampleUniqueIds =
+          studyViewFilter.sampleIdentifiers().stream()
+              .map(si -> si.studyId() + "_" + si.sampleId())
+              .distinct()
+              .toList();
+      sampleFilterSql.append(" AND cd.sample_unique_id IN (:sampleUniqueIds)");
+      params.put("sampleUniqueIds", sampleUniqueIds);
+    }
+
+    Map<String, String> catBySample = new java.util.LinkedHashMap<>();
+    Map<String, Double> numBySample = new java.util.LinkedHashMap<>();
+    jdbcClient
+        .sql(
+            """
+            SELECT cd.sample_unique_id, cd.attribute_name, cd.attribute_value
+            FROM clinical_data_derived cd
+            WHERE cd.cancer_study_identifier IN (:studyIds)
+              AND cd.is_na = 0
+              AND cd.attribute_name IN (:catAttr, :numAttr)
+            """
+                + sampleFilterSql)
+        .params(params)
+        .query(
+            (rs, rowNum) -> {
+              String suid = rs.getString(1);
+              String attr = rs.getString(2);
+              String val = rs.getString(3);
+              if (categoricalAttributeId.equals(attr)) {
+                catBySample.put(suid, val);
+              } else if (numericalAttributeId.equals(attr) && val != null) {
+                try {
+                  numBySample.put(suid, Double.parseDouble(val));
+                } catch (NumberFormatException ignored) {
+                  // skip non-numeric
+                }
+              }
+              return null;
+            })
+        .list();
+
+    Map<String, List<Double>> grouped = new java.util.LinkedHashMap<>();
+    double globalMin = Double.POSITIVE_INFINITY;
+    double globalMax = Double.NEGATIVE_INFINITY;
+    for (Map.Entry<String, Double> e : numBySample.entrySet()) {
+      String cat = catBySample.getOrDefault(e.getKey(), "NA");
+      double v = e.getValue();
+      grouped.computeIfAbsent(cat, k -> new java.util.ArrayList<>()).add(v);
+      if (v < globalMin) globalMin = v;
+      if (v > globalMax) globalMax = v;
+    }
+
+    Double resolvedStart =
+        axisStart != null
+            ? axisStart.doubleValue()
+            : (Double.isFinite(globalMin) ? globalMin : null);
+    Double resolvedEnd =
+        axisEnd != null ? axisEnd.doubleValue() : (Double.isFinite(globalMax) ? globalMax : null);
+
+    List<Map<String, Object>> rows = new java.util.ArrayList<>();
+    for (Map.Entry<String, List<Double>> entry : grouped.entrySet()) {
+      List<Double> vals = entry.getValue();
+      Collections.sort(vals);
+      int n = vals.size();
+      double min = vals.get(0);
+      double max = vals.get(n - 1);
+      double median = vals.get(n / 2);
+      double q1 = vals.get(n / 4);
+      double q3 = vals.get((3 * n) / 4);
+      Map<String, Object> box = new java.util.LinkedHashMap<>();
+      box.put("min", min);
+      box.put("max", max);
+      box.put("median", median);
+      box.put("q1", q1);
+      box.put("q3", q3);
+      Map<String, Object> row = new java.util.LinkedHashMap<>();
+      row.put("categoryValue", entry.getKey());
+      row.put("sampleCount", n);
+      row.put("boxData", box);
+      row.put("curvePoints", Collections.emptyList());
+      rows.add(row);
+    }
+
+    Map<String, Object> resp = new java.util.LinkedHashMap<>();
+    resp.put("rows", rows);
+    resp.put("axisStart", resolvedStart);
+    resp.put("axisEnd", resolvedEnd);
+    return ResponseEntity.ok(resp);
+  }
 }

@@ -31,8 +31,16 @@ class ColumnStoreClinicalAttributeAndDataControllerTest {
   void getClinicalDataInStudyReturnsClinicalDataDTOs() {
     ClinicalData row =
         ClinicalData.summary(1, "P01_Pri", "P01", "lgg_ucsf_2014", "CANCER_TYPE", "Glioma");
-    when(clinicalDataRepository.fetchClinicalDataSummary(
-            null, null, List.of("lgg_ucsf_2014"), ClinicalDataType.SAMPLE))
+    when(clinicalDataRepository.fetchClinicalDataPaged(
+            null,
+            null,
+            List.of("lgg_ucsf_2014"),
+            ClinicalDataType.SAMPLE,
+            org.cbioportal.domain.common.ProjectionType.SUMMARY,
+            100,
+            0,
+            null,
+            "ASC"))
         .thenReturn(List.of(row));
 
     ResponseEntity<List<ClinicalDataDTO>> resp =

@@ -352,6 +352,81 @@ public class JdbcClinicalDataRepository implements ClinicalDataRepository {
   }
 
   @Override
+  public List<ClinicalData> fetchClinicalDataPaged(
+      List<String> uniqueIds,
+      List<String> attributeIds,
+      List<String> studyIds,
+      ClinicalDataType clinicalDataType,
+      org.cbioportal.domain.common.ProjectionType projection,
+      int pageSize,
+      int pageNumber,
+      String sortBy,
+      String direction) {
+    Map<String, Object> params = new LinkedHashMap<>();
+    String whereClause =
+        buildFetchWhereClause(uniqueIds, attributeIds, studyIds, clinicalDataType, params);
+    String dir =
+        (sortBy != null && !sortBy.isBlank() && "DESC".equalsIgnoreCase(direction))
+            ? "DESC"
+            : "ASC";
+    int safeSize = Math.max(1, pageSize);
+    long offset = (long) Math.max(0, pageNumber) * safeSize;
+    params.put("limit", safeSize);
+    params.put("offset", offset);
+
+    String orderAndLimit =
+        " ORDER BY cd.patient_unique_id "
+            + dir
+            + ", cd.sample_unique_id "
+            + dir
+            + ", cd.attribute_name "
+            + dir
+            + " LIMIT :limit OFFSET :offset";
+
+    String sampleExpr =
+        clinicalDataType == ClinicalDataType.SAMPLE
+            ? "replaceOne(cd.sample_unique_id, concat(cd.cancer_study_identifier, '_'), '')"
+            : "CAST(NULL AS Nullable(String))";
+
+    if (projection == org.cbioportal.domain.common.ProjectionType.DETAILED) {
+      String sql =
+          "SELECT cd.internal_id, "
+              + sampleExpr
+              + ", replaceOne(cd.patient_unique_id, concat(cd.cancer_study_identifier, '_'), ''), "
+              + "cd.cancer_study_identifier, cd.attribute_name, cd.attribute_value, "
+              + "if(cam.cancer_study_id = 0, NULL, cam.display_name), "
+              + "if(cam.cancer_study_id = 0, NULL, cam.description), "
+              + "if(cam.cancer_study_id = 0, NULL, cam.datatype), "
+              + "if(cam.cancer_study_id = 0, 0, cam.patient_attribute), "
+              + "if(cam.cancer_study_id = 0, NULL, cam.priority), "
+              + "if(cam.cancer_study_id = 0, 0, cam.cancer_study_id) "
+              + "FROM (SELECT internal_id, sample_unique_id, patient_unique_id, "
+              + "cancer_study_identifier, attribute_name, attribute_value "
+              + "FROM clinical_data_derived AS cd"
+              + whereClause
+              + orderAndLimit
+              + ") AS cd "
+              + "LEFT JOIN cancer_study AS cs ON cd.cancer_study_identifier = cs.cancer_study_identifier "
+              + "LEFT JOIN clinical_attribute_meta AS cam "
+              + "ON cd.attribute_name = cam.attr_id AND cs.cancer_study_id = cam.cancer_study_id "
+              + "SETTINGS use_query_cache = 1";
+      return jdbcClient.sql(sql).params(params).query(STREAMING_DETAILED_ROW_MAPPER).list();
+    }
+
+    String mode = projection == org.cbioportal.domain.common.ProjectionType.ID ? "ID" : "SUMMARY";
+    String sql =
+        buildFetchSelectPrefix(mode, clinicalDataType)
+            + whereClause
+            + orderAndLimit
+            + " SETTINGS use_query_cache = 1";
+    RowMapper<ClinicalData> mapper =
+        projection == org.cbioportal.domain.common.ProjectionType.ID
+            ? STREAMING_ID_ROW_MAPPER
+            : STREAMING_SUMMARY_ROW_MAPPER;
+    return jdbcClient.sql(sql).params(params).query(mapper).list();
+  }
+
+  @Override
   public int fetchClinicalDataMeta(
       List<String> uniqueIds,
       List<String> attributeIds,

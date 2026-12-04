@@ -497,4 +497,35 @@ public class ColumnStoreGeneController {
       return ResponseEntity.ok(Collections.emptyList());
     }
   }
+
+  @org.springframework.security.access.prepost.PreAuthorize(
+      "hasPermission(#geneticProfileId, 'GeneticProfileId', 'READ')")
+  @PostMapping(
+      value = "/geneset-hierarchy/fetch",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<List<Map<String, Object>>> fetchGenesetHierarchyInfo(
+      @RequestParam String geneticProfileId,
+      @RequestParam(defaultValue = "75") Integer percentile,
+      @RequestParam(defaultValue = "0.4") Double scoreThreshold,
+      @RequestParam(defaultValue = "0.05") Double pvalueThreshold,
+      @RequestParam(required = false) String sampleListId,
+      @RequestBody(required = false) List<String> sampleIds) {
+    return ResponseEntity.ok(Collections.emptyList());
+  }
+
+  @org.springframework.security.access.prepost.PreAuthorize(
+      "hasPermission(#geneticProfileId, 'GeneticProfileId', 'READ')")
+  @PostMapping(
+      value = "/genesets/{genesetId}/expression-correlation/fetch",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<List<Map<String, Object>>> fetchGenesetExpressionCorrelation(
+      @PathVariable String genesetId,
+      @RequestParam String geneticProfileId,
+      @RequestParam(defaultValue = "0.3") Double correlationThreshold,
+      @RequestParam(required = false) String sampleListId,
+      @RequestBody(required = false) List<String> sampleIds) {
+    return ResponseEntity.ok(Collections.emptyList());
+  }
 }

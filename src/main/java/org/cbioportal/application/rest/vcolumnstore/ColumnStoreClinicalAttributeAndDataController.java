@@ -203,34 +203,18 @@ public class ColumnStoreClinicalAttributeAndDataController {
     List<String> attrIds =
         (attributeId != null && !attributeId.isBlank()) ? List.of(attributeId) : null;
     List<ClinicalData> data =
-        switch (projection) {
-          case DETAILED ->
-              clinicalDataRepository.fetchClinicalDataDetailed(
-                  null, attrIds, List.of(studyId), type);
-          case ID ->
-              clinicalDataRepository.fetchClinicalDataId(null, attrIds, List.of(studyId), type);
-          default ->
-              clinicalDataRepository.fetchClinicalDataSummary(
-                  null, attrIds, List.of(studyId), type);
-        };
-    List<ClinicalDataDTO> sorted =
-        new java.util.ArrayList<>(
-            data.stream().map(ClinicalDataMapper.INSTANCE::toClinicalDataDTO).toList());
-    sorted.sort(
-        java.util.Comparator.comparing(
-                ClinicalDataDTO::patientId, java.util.Comparator.nullsLast(String::compareTo))
-            .thenComparing(
-                ClinicalDataDTO::sampleId, java.util.Comparator.nullsLast(String::compareTo))
-            .thenComparing(
-                ClinicalDataDTO::clinicalAttributeId,
-                java.util.Comparator.nullsLast(String::compareTo)));
-    if (sortBy != null && !sortBy.isBlank() && "DESC".equalsIgnoreCase(direction)) {
-      java.util.Collections.reverse(sorted);
-    }
-    int safeSize = Math.max(1, pageSize);
-    int fromIndex = Math.min(Math.max(0, pageNumber) * safeSize, sorted.size());
-    int toIndex = Math.min(fromIndex + safeSize, sorted.size());
-    return ResponseEntity.ok(sorted.subList(fromIndex, toIndex));
+        clinicalDataRepository.fetchClinicalDataPaged(
+            null,
+            attrIds,
+            List.of(studyId),
+            type,
+            projection,
+            pageSize,
+            pageNumber,
+            sortBy,
+            direction);
+    return ResponseEntity.ok(
+        data.stream().map(ClinicalDataMapper.INSTANCE::toClinicalDataDTO).toList());
   }
 
   public ResponseEntity<List<ClinicalDataDTO>> getClinicalDataInStudy(

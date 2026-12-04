@@ -76,4 +76,22 @@ public interface ClinicalDataRepository {
       List<String> attributeIds,
       List<String> studyIds,
       ClinicalDataType clinicalDataType);
+
+  default List<ClinicalData> fetchClinicalDataPaged(
+      List<String> uniqueIds,
+      List<String> attributeIds,
+      List<String> studyIds,
+      ClinicalDataType clinicalDataType,
+      org.cbioportal.domain.common.ProjectionType projection,
+      int pageSize,
+      int pageNumber,
+      String sortBy,
+      String direction) {
+    return switch (projection) {
+      case DETAILED ->
+          fetchClinicalDataDetailed(uniqueIds, attributeIds, studyIds, clinicalDataType);
+      case ID -> fetchClinicalDataId(uniqueIds, attributeIds, studyIds, clinicalDataType);
+      default -> fetchClinicalDataSummary(uniqueIds, attributeIds, studyIds, clinicalDataType);
+    };
+  }
 }

@@ -568,4 +568,354 @@ public class ColumnStoreMolecularProfileAndMutationController {
       return ResponseEntity.ok(Collections.emptyList());
     }
   }
+
+  public record CopyNumberCountIdentifier(Integer entrezGeneId, Integer alteration) {}
+
+  @com.fasterxml.jackson.annotation.JsonInclude(
+      com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  public record CopyNumberCountDTO(
+      String molecularProfileId,
+      Integer entrezGeneId,
+      Integer alteration,
+      Integer numberOfSamples,
+      Integer numberOfSamplesWithAlterationInGene) {}
+
+  @org.springframework.security.access.prepost.PreAuthorize(
+      "hasPermission(#molecularProfileId, 'MolecularProfileId', 'READ')")
+  @PostMapping(
+      value = "/molecular-profiles/{molecularProfileId}/discrete-copy-number-counts/fetch",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<List<CopyNumberCountDTO>> fetchDiscreteCopyNumberCounts(
+      @PathVariable String molecularProfileId,
+      @RequestBody(required = false) List<CopyNumberCountIdentifier> identifiers) {
+    if (identifiers == null || identifiers.isEmpty()) {
+      return ResponseEntity.ok(Collections.emptyList());
+    }
+    List<Integer> geneIds =
+        identifiers.stream()
+            .map(CopyNumberCountIdentifier::entrezGeneId)
+            .filter(java.util.Objects::nonNull)
+            .distinct()
+            .toList();
+    List<Integer> alterations =
+        identifiers.stream()
+            .map(CopyNumberCountIdentifier::alteration)
+            .filter(java.util.Objects::nonNull)
+            .distinct()
+            .toList();
+
+    int totalSamples =
+        jdbcClient
+            .sql(
+                """
+                SELECT cast(COUNT(DISTINCT sp.sample_id) AS Int32)
+                FROM sample_profile sp
+                INNER JOIN genetic_profile gp ON sp.genetic_profile_id = gp.genetic_profile_id
+                WHERE gp.stable_id = :profileId
+                """)
+            .param("profileId", molecularProfileId)
+            .query((rs, rowNum) -> rs.getInt(1))
+            .optional()
+            .orElse(0);
+
+    Map<String, Integer> counts = new LinkedHashMap<>();
+    if (!geneIds.isEmpty() && !alterations.isEmpty()) {
+      jdbcClient
+          .sql(
+              """
+              SELECT
+                  ce.entrez_gene_id,
+                  ce.alteration,
+                  cast(COUNT(DISTINCT sce.sample_id) AS Int32) AS cnt
+              FROM sample_cna_event sce
+              INNER JOIN cna_event ce ON sce.cna_event_id = ce.cna_event_id
+              INNER JOIN genetic_profile gp ON sce.genetic_profile_id = gp.genetic_profile_id
+              WHERE gp.stable_id = :profileId
+                AND ce.entrez_gene_id IN (:geneIds)
+                AND ce.alteration IN (:alterations)
+              GROUP BY ce.entrez_gene_id, ce.alteration
+              """)
+          .param("profileId", molecularProfileId)
+          .param("geneIds", geneIds)
+          .param("alterations", alterations)
+          .query(
+              (rs, rowNum) -> {
+                counts.put(rs.getInt(1) + ":" + rs.getInt(2), rs.getInt(3));
+                return null;
+              })
+          .list();
+    }
+
+    List<CopyNumberCountDTO> result = new java.util.ArrayList<>(identifiers.size());
+    for (CopyNumberCountIdentifier id : identifiers) {
+      Integer cnt =
+          (id.entrezGeneId() != null && id.alteration() != null)
+              ? counts.get(id.entrezGeneId() + ":" + id.alteration())
+              : null;
+      result.add(
+          new CopyNumberCountDTO(
+              molecularProfileId, id.entrezGeneId(), id.alteration(), totalSamples, cnt));
+    }
+    return ResponseEntity.ok(result);
+  }
+
+  public record MutationPositionIdentifier(
+      Integer entrezGeneId, Integer proteinPosStart, Integer proteinPosEnd) {}
+
+  public record MutationCountByPositionDTO(
+      Integer entrezGeneId, Integer proteinPosStart, Integer proteinPosEnd, Integer count) {}
+
+  @PostMapping(
+      value = "/mutation-counts-by-position/fetch",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<List<MutationCountByPositionDTO>> fetchMutationCountsByPosition(
+      @RequestBody(required = false) List<MutationPositionIdentifier> identifiers) {
+    if (identifiers == null || identifiers.isEmpty()) {
+      return ResponseEntity.ok(Collections.emptyList());
+    }
+    List<Integer> geneIds =
+        identifiers.stream()
+            .map(MutationPositionIdentifier::entrezGeneId)
+            .filter(java.util.Objects::nonNull)
+            .distinct()
+            .toList();
+    List<Integer> starts =
+        identifiers.stream()
+            .map(MutationPositionIdentifier::proteinPosStart)
+            .filter(java.util.Objects::nonNull)
+            .distinct()
+            .toList();
+    List<Integer> ends =
+        identifiers.stream()
+            .map(MutationPositionIdentifier::proteinPosEnd)
+            .filter(java.util.Objects::nonNull)
+            .distinct()
+            .toList();
+    if (geneIds.isEmpty() || starts.isEmpty() || ends.isEmpty()) {
+      return ResponseEntity.ok(Collections.emptyList());
+    }
+    Map<String, Integer> counts = new LinkedHashMap<>();
+    jdbcClient
+        .sql(
+            """
+            SELECT
+                entrezGeneId,
+                proteinPosStart,
+                proteinPosEnd,
+                cast(COUNT(*) AS Int32) AS cnt
+            FROM mutation_derived
+            WHERE entrezGeneId IN (:geneIds)
+              AND proteinPosStart IN (:starts)
+              AND proteinPosEnd IN (:ends)
+            GROUP BY entrezGeneId, proteinPosStart, proteinPosEnd
+            """)
+        .param("geneIds", geneIds)
+        .param("starts", starts)
+        .param("ends", ends)
+        .query(
+            (rs, rowNum) -> {
+              counts.put(rs.getInt(1) + ":" + rs.getInt(2) + ":" + rs.getInt(3), rs.getInt(4));
+              return null;
+            })
+        .list();
+
+    List<MutationCountByPositionDTO> result = new java.util.ArrayList<>(identifiers.size());
+    for (MutationPositionIdentifier id : identifiers) {
+      if (id.entrezGeneId() == null || id.proteinPosStart() == null || id.proteinPosEnd() == null) {
+        continue;
+      }
+      int cnt =
+          counts.getOrDefault(
+              id.entrezGeneId() + ":" + id.proteinPosStart() + ":" + id.proteinPosEnd(), 0);
+      result.add(
+          new MutationCountByPositionDTO(
+              id.entrezGeneId(), id.proteinPosStart(), id.proteinPosEnd(), cnt));
+    }
+    return ResponseEntity.ok(result);
+  }
+
+  public record MutationSpectrumFilter(String sampleListId, List<String> sampleIds) {}
+
+  public record MutationSpectrumDTO(
+      String uniqueSampleKey,
+      String uniquePatientKey,
+      String molecularProfileId,
+      String sampleId,
+      String patientId,
+      String studyId,
+      Integer CtoA,
+      Integer CtoG,
+      Integer CtoT,
+      Integer TtoA,
+      Integer TtoC,
+      Integer TtoG) {}
+
+  @org.springframework.security.access.prepost.PreAuthorize(
+      "hasPermission(#molecularProfileId, 'MolecularProfileId', 'READ')")
+  @PostMapping(
+      value = "/molecular-profiles/{molecularProfileId}/mutation-spectrums/fetch",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<List<MutationSpectrumDTO>> fetchMutationSpectrums(
+      @PathVariable String molecularProfileId,
+      @RequestBody(required = false) MutationSpectrumFilter filter) {
+    if (filter == null) {
+      return ResponseEntity.ok(Collections.emptyList());
+    }
+    boolean useSampleList = filter.sampleListId() != null && !filter.sampleListId().isBlank();
+    boolean useSampleIds = filter.sampleIds() != null && !filter.sampleIds().isEmpty();
+    if (!useSampleList && !useSampleIds) {
+      return ResponseEntity.ok(Collections.emptyList());
+    }
+
+    StringBuilder sql =
+        new StringBuilder(
+            """
+            SELECT
+                m.sampleId,
+                m.patientId,
+                m.studyId,
+                cast(countIf((m.referenceAllele = 'C' AND m.tumorSeqAllele = 'A') OR (m.referenceAllele = 'G' AND m.tumorSeqAllele = 'T')) AS Int32) AS c_to_a,
+                cast(countIf((m.referenceAllele = 'C' AND m.tumorSeqAllele = 'G') OR (m.referenceAllele = 'G' AND m.tumorSeqAllele = 'C')) AS Int32) AS c_to_g,
+                cast(countIf((m.referenceAllele = 'C' AND m.tumorSeqAllele = 'T') OR (m.referenceAllele = 'G' AND m.tumorSeqAllele = 'A')) AS Int32) AS c_to_t,
+                cast(countIf((m.referenceAllele = 'T' AND m.tumorSeqAllele = 'A') OR (m.referenceAllele = 'A' AND m.tumorSeqAllele = 'T')) AS Int32) AS t_to_a,
+                cast(countIf((m.referenceAllele = 'T' AND m.tumorSeqAllele = 'C') OR (m.referenceAllele = 'A' AND m.tumorSeqAllele = 'G')) AS Int32) AS t_to_c,
+                cast(countIf((m.referenceAllele = 'T' AND m.tumorSeqAllele = 'G') OR (m.referenceAllele = 'A' AND m.tumorSeqAllele = 'C')) AS Int32) AS t_to_g
+            FROM mutation_derived m
+            WHERE m.molecularProfileId = :profileId
+            """);
+    Map<String, Object> params = new LinkedHashMap<>();
+    params.put("profileId", molecularProfileId);
+    if (useSampleList) {
+      sql.append(
+          """
+           AND m.sampleInternalId IN (
+               SELECT sll.sample_id
+               FROM sample_list sl
+               INNER JOIN sample_list_list sll ON sl.list_id = sll.list_id
+               WHERE sl.stable_id = :sampleListId
+           )
+          """);
+      params.put("sampleListId", filter.sampleListId());
+    } else {
+      sql.append(" AND m.sampleId IN (:sampleIds)");
+      params.put("sampleIds", filter.sampleIds());
+    }
+    sql.append(" GROUP BY m.sampleId, m.patientId, m.studyId ORDER BY m.sampleId ASC");
+
+    List<MutationSpectrumDTO> rows =
+        jdbcClient
+            .sql(sql.toString())
+            .params(params)
+            .query(
+                (rs, rowNum) -> {
+                  String sampleId = rs.getString(1);
+                  String patientId = rs.getString(2);
+                  String studyId = rs.getString(3);
+                  return new MutationSpectrumDTO(
+                      StudyTokenUtils.calculateBase64(sampleId, studyId),
+                      StudyTokenUtils.calculateBase64(patientId, studyId),
+                      molecularProfileId,
+                      sampleId,
+                      patientId,
+                      studyId,
+                      rs.getInt(4),
+                      rs.getInt(5),
+                      rs.getInt(6),
+                      rs.getInt(7),
+                      rs.getInt(8),
+                      rs.getInt(9));
+                })
+            .list();
+    return ResponseEntity.ok(rows);
+  }
+
+  public record MrnaPercentileDTO(
+      String uniqueSampleKey,
+      String uniquePatientKey,
+      String molecularProfileId,
+      String sampleId,
+      String patientId,
+      String studyId,
+      Integer entrezGeneId,
+      java.math.BigDecimal percentile,
+      @com.fasterxml.jackson.annotation.JsonProperty("zScore") java.math.BigDecimal zScore) {}
+
+  @org.springframework.security.access.prepost.PreAuthorize(
+      "hasPermission(#molecularProfileId, 'MolecularProfileId', 'READ')")
+  @PostMapping(
+      value = "/molecular-profiles/{molecularProfileId}/mrna-percentile/fetch",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<List<MrnaPercentileDTO>> fetchMrnaPercentile(
+      @PathVariable String molecularProfileId,
+      @RequestParam String sampleId,
+      @RequestBody(required = false) List<Integer> entrezGeneIds) {
+    if (sampleId == null
+        || sampleId.isBlank()
+        || entrezGeneIds == null
+        || entrezGeneIds.isEmpty()) {
+      return ResponseEntity.ok(Collections.emptyList());
+    }
+    List<NumericGeneMolecularData> allData =
+        fetchMolecularDataUseCase.fetchInProfiles(
+            List.of(molecularProfileId), null, entrezGeneIds, false);
+    if (allData.isEmpty()) {
+      return ResponseEntity.ok(Collections.emptyList());
+    }
+    Map<Integer, List<NumericGeneMolecularData>> byGene = new LinkedHashMap<>();
+    for (NumericGeneMolecularData d : allData) {
+      if (d.value() != null) {
+        byGene.computeIfAbsent(d.entrezGeneId(), k -> new java.util.ArrayList<>()).add(d);
+      }
+    }
+    List<MrnaPercentileDTO> result = new java.util.ArrayList<>();
+    for (Integer geneId : entrezGeneIds) {
+      List<NumericGeneMolecularData> rows = byGene.get(geneId);
+      if (rows == null || rows.isEmpty()) {
+        continue;
+      }
+      NumericGeneMolecularData target = null;
+      double sum = 0.0;
+      for (NumericGeneMolecularData d : rows) {
+        sum += d.value().doubleValue();
+        if (sampleId.equals(d.sampleId())) {
+          target = d;
+        }
+      }
+      if (target == null) {
+        continue;
+      }
+      int n = rows.size();
+      double mean = sum / n;
+      double targetVal = target.value().doubleValue();
+      double variance = 0.0;
+      int lessOrEqual = 0;
+      for (NumericGeneMolecularData d : rows) {
+        double v = d.value().doubleValue();
+        double diff = v - mean;
+        variance += diff * diff;
+        if (v <= targetVal) {
+          lessOrEqual++;
+        }
+      }
+      double std = n > 1 ? Math.sqrt(variance / (n - 1)) : 0.0;
+      double pct = (100.0 * lessOrEqual) / n;
+      double z = std > 0.0 ? (targetVal - mean) / std : 0.0;
+      result.add(
+          new MrnaPercentileDTO(
+              StudyTokenUtils.calculateBase64(target.sampleId(), target.studyId()),
+              StudyTokenUtils.calculateBase64(target.patientId(), target.studyId()),
+              molecularProfileId,
+              target.sampleId(),
+              target.patientId(),
+              target.studyId(),
+              geneId,
+              java.math.BigDecimal.valueOf(pct),
+              java.math.BigDecimal.valueOf(z)));
+    }
+    return ResponseEntity.ok(result);
+  }
 }
